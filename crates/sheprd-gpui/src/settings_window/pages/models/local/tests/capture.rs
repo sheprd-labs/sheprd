@@ -137,7 +137,7 @@ fn isolated_models_window() {
                         cx.background_executor()
                             .spawn(async move { crate::test_capture::capture("Models", target) })
                             .await
-                            .expect("capture Models window");
+                            .unwrap();
                     }
                 }
                 cx.update(|cx| cx.quit());
