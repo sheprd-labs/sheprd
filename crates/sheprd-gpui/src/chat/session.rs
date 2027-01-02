@@ -7,6 +7,7 @@ mod delivery;
 pub(super) mod first_prompt;
 mod idle;
 pub(crate) mod notifications;
+mod reviews;
 mod revisions;
 
 use super::{Error, MAX_PENDING, Result};
@@ -35,11 +36,13 @@ const MAX_RECEIVED_MEDIA: usize = 64;
 /// refusal (such as hitting the server's per-second `MediaBudget`).
 const MEDIA_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
-/// A command sent and not yet acknowledged, resent on a new connection.
+/// A command sent and not yet acknowledged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pending {
     command: Command,
     id: CommandId,
+    /// The provider and its approvals belong to this connection.
+    bound: bool,
     /// Greeted connections it went out on.
     sends: u8,
 }
@@ -113,6 +116,8 @@ pub(crate) struct Session {
     pub(super) seen: super::times::Seen,
     /// Snapshots applied, so the view starts its list over after one.
     snapshots: u64,
+    /// A model selection is effective only once updated options arrive.
+    pub(super) options_revision: u64,
     /// Bumped only when the agent's visible title or live activity summary may
     /// have changed (not on streaming token appends or unrelated metadata).
     summary_revision: u64,
@@ -679,6 +684,7 @@ impl Session {
                 {
                     self.history_state = HistoryState::Available;
                 }
+                self.options_revision += 1;
                 self.cursor = Some(delta.cursor);
                 self.catch_up = super::catch_up::CatchUp::Current;
                 Ok(true)
@@ -737,6 +743,9 @@ impl Session {
                     }
                 }
                 self.cursor = Some(cursor);
+                if matches!(change, Change::Options { .. }) {
+                    self.options_revision += 1;
+                }
                 self.record_activity(&change);
                 let current = self.catch_up.current();
                 self.seen
@@ -834,8 +843,8 @@ impl Session {
                         self.conversation_started = true;
                     }
                     edit = matches!(pending.command, Command::EditQueued { .. });
-                    mode_changed =
-                        super::modes::chosen(&self.transcript, &pending.command).is_some();
+                    mode_changed = reviews::is_change(&pending.command)
+                        || super::modes::chosen(&self.transcript, &pending.command).is_some();
                     false
                 });
                 self.record_ack(id, rejected);

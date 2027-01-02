@@ -29,6 +29,7 @@ error-chat-version = the chat program speaks protocol version { $version }
 # $agent is an agent's name, such as Claude Code.
 error-chat-start-agent-missing = { $agent } is not installed on this host
 error-chat-start-brief-host = the brief is not on the chat's host
+error-chat-start-edit-unsupported = Update sheprd-acp on this computer to edit a sent prompt
 error-chat-start-find-unsupported = this computer's sheprd-acp cannot look for a search; update Sheprd
 error-chat-start-brief-unsupported = this computer's sheprd-acp predates briefs; update Sheprd to start a chat with one
 error-chat-start-resume-remote = a session can only be resumed on this machine
@@ -37,6 +38,7 @@ error-chat-start-disabled = ACP chats are off in Settings
 error-chat-start-line = the chat's command cannot be typed into a shell
 error-chat-start-no-workspace = no workspace is focused
 error-chat-start-pane-closed = the chat it was picked in has closed
+error-chat-start-lumen-disabled = Enable Lumen in Settings > Labs to start a Lumen chat.
 error-chat-start-not-connected = Sheprd is not connected
 error-chat-start-not-local = this pane has no supported chat route
 error-chat-start-program-missing = sheprd-acp was not found beside Sheprd or on PATH
@@ -119,6 +121,9 @@ error-chat-rejection-invalid-pull-request = that is not a GitHub pull request ad
 error-chat-rejection-too-many-pull-requests = the chat already lists { $count } pull requests
 error-chat-rejection-invalid-rail-panel = the right-sidebar panel is invalid or exceeds size and component limits
 error-chat-rejection-too-many-rail-panels = the chat already keeps { $count } right-sidebar panels
+error-chat-rejection-invalid-review = the review report is malformed or exceeds size and finding limits
+error-chat-rejection-unknown-review = no review report or finding with that id exists
+error-chat-rejection-too-many-reviews = the worktree already keeps { $count } review reports
 # $count is the most files one prompt takes.
 error-chat-rejection-too-many-attachments = a prompt takes at most { $count } files
 error-chat-rejection-queue-full = too many prompts are waiting; wait for the turn to end

@@ -1,5 +1,5 @@
 use crate::chat::tests::{
-    next_steps::{TextShortcut, handed_over, idle, ship, turn},
+    next_steps::{TextShortcut, handed_over, idle, ship},
     overlay::{attach_with, open, poll},
     *,
 };
@@ -417,7 +417,10 @@ fn stopped(text: &str, files: usize) -> ServerMessage {
     };
     snapshot(
         cursor(1, 0),
-        vec![prompt, turn(2, sheprd_chat_protocol::TurnEnd::Cancelled)],
+        vec![
+            prompt,
+            super::turn(2, sheprd_chat_protocol::TurnEnd::Cancelled),
+        ],
     )
 }
 
