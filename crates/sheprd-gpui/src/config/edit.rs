@@ -150,10 +150,11 @@ impl Config {
     }
 
     /// `text` without `key`, which then has its default; `None` when it does
-    /// not set it, or cannot be read.
+    /// not set it, or cannot be read. A name with a dot is in quotes in `key`.
     pub(crate) fn text_without(text: &str, key: &str) -> Option<String> {
         let mut document = text.parse::<toml_edit::DocumentMut>().ok()?;
-        let parts: Vec<&str> = key.split('.').collect();
+        let names = toml_edit::Key::parse(key).ok()?;
+        let parts: Vec<&str> = names.iter().map(|name| name.get()).collect();
         remove(document.as_table_mut(), &parts).then(|| document.to_string())
     }
 

@@ -31,14 +31,15 @@ impl Outline {
             at: 0,
             outline: Self::default(),
         };
-        let mut section = String::new();
+        let mut section = Vec::new();
         while reader.at < text.len() {
             reader.statement(&mut section);
         }
         reader.outline
     }
 
-    /// The setting written at `offset`, by dotted key.
+    /// The setting written at `offset`, by dotted key as TOML writes it, a name
+    /// with a dot in quotes.
     pub(crate) fn setting_at(&self, offset: usize) -> Option<&str> {
         self.settings
             .iter()
@@ -115,9 +116,11 @@ impl Reader<'_> {
         start..self.at
     }
 
-    /// A name up to `=`, `]`, or the end of the line, its quotes taken off.
-    fn name(&mut self) -> (Range<usize>, String) {
+    /// The names up to `=`, `]`, or the end of the line that dots part, their
+    /// quotes taken off.
+    fn name(&mut self) -> (Range<usize>, Vec<String>) {
         let start = self.at;
+        let mut names = Vec::new();
         let mut name = String::new();
         while let Some(ch) = self.next() {
             match ch {
@@ -127,7 +130,9 @@ impl Reader<'_> {
                     name.push_str(&unquoted(&self.text[range], ch));
                 }
                 _ => {
-                    if !ch.is_whitespace() {
+                    if ch == '.' {
+                        names.push(std::mem::take(&mut name));
+                    } else if !ch.is_whitespace() {
                         name.push(ch);
                     }
                     self.at += ch.len_utf8();
@@ -135,10 +140,11 @@ impl Reader<'_> {
             }
         }
         let end = start + self.text[start..self.at].trim_end().len();
-        (start..end, name)
+        names.push(name);
+        (start..end, names)
     }
 
-    fn statement(&mut self, section: &mut String) {
+    fn statement(&mut self, section: &mut Vec<String>) {
         self.take(char::is_whitespace);
         match self.next() {
             None => {}
@@ -154,16 +160,18 @@ impl Reader<'_> {
             }
             Some(_) => {
                 let (range, name) = self.name();
-                let key = dotted(section, &name);
+                let key = [section.as_slice(), &name].concat();
                 self.push(range.clone(), Part::Name);
                 if self.next() == Some('=') {
                     self.at += 1;
-                    self.value(&key);
+                    self.value(&key.join("."));
                 } else {
                     self.rest_of_line();
                 }
                 let end = range.start + self.text[range.start..self.at].trim_end().len();
-                self.outline.settings.push((range.start..end, key));
+                self.outline
+                    .settings
+                    .push((range.start..end, written(&key)));
                 self.rest_of_line();
             }
         }
@@ -181,38 +189,43 @@ impl Reader<'_> {
     fn value(&mut self, key: &str) {
         let mut open: Vec<Bracket> = Vec::new();
         // The setting the next value belongs to, inside tables in tables too.
-        let mut inner = key.to_owned();
+        let mut inner = Place::of(key.to_owned());
+        // No name ends before here, so that words are not searched twice.
+        let mut nameless = 0;
         while let Some(ch) = self.next() {
             match ch {
                 '\n' | '#' if open.is_empty() => return,
                 '#' => self.comment(),
                 '[' | '{' => {
                     open.push(Bracket {
-                        path: inner.clone(),
+                        place: inner.clone(),
                         names: ch == '{',
                     });
                     self.at += 1;
                 }
                 ']' | '}' => {
                     if let Some(closed) = open.pop() {
-                        inner = closed.path;
+                        inner = closed.place;
                     }
                     self.at += 1;
                 }
                 ',' => {
                     if let Some(around) = open.last() {
-                        inner.clone_from(&around.path);
+                        inner.clone_from(&around.place);
                     }
                     self.at += 1;
                 }
                 '=' => self.at += 1,
                 _ if ch.is_whitespace() => self.at += ch.len_utf8(),
                 _ => {
-                    if let Some(table) = open.last().filter(|around| around.names) {
+                    if let Some(table) = open
+                        .last()
+                        .filter(|around| around.names && self.at >= nameless)
+                    {
                         let start = self.at;
                         let (range, name) = self.name();
                         if self.next() == Some('=') {
-                            inner = dotted(&table.path, &name);
+                            inner = table.place.inside(&name.join("."));
                             self.push(range, Part::Name);
                             self.at += 1;
                             self.take(|ch| ch == ' ' || ch == '\t');
@@ -223,17 +236,18 @@ impl Reader<'_> {
                                 continue;
                             }
                         } else {
+                            nameless = self.at;
                             self.at = start;
                         }
                     }
-                    self.word(&inner);
+                    self.word(inner.secret);
                 }
             }
         }
     }
 
-    /// One value without brackets, of the setting `key`.
-    fn word(&mut self, key: &str) {
+    /// One value without brackets.
+    fn word(&mut self, secret: bool) {
         let quoted = matches!(self.next(), Some('"' | '\''));
         let range = if quoted {
             self.string()
@@ -243,7 +257,7 @@ impl Reader<'_> {
             })
         };
         let switch = matches!(&self.text[range.clone()], "true" | "false");
-        let part = if !switch && in_secret(key) {
+        let part = if !switch && secret {
             Part::Secret
         } else if quoted {
             Part::Text
@@ -269,9 +283,39 @@ fn unquoted(quoted: &str, quote: char) -> String {
 /// A bracket still open in a value.
 struct Bracket {
     /// The setting it is the value of.
-    path: String,
+    place: Place,
     /// Whether it is a table, with names in it, and not a list.
     names: bool,
+}
+
+/// The longest path kept for what is nested in it. Every setting known by its
+/// whole path is far shorter, and a copy is made for each table.
+const MAX_PATH: usize = 256;
+
+/// The setting a value belongs to.
+#[derive(Clone)]
+struct Place {
+    path: String,
+    /// Whether it, or a table it is in, holds a credential.
+    secret: bool,
+}
+
+impl Place {
+    fn of(path: String) -> Self {
+        let secret = in_secret(&path);
+        let path = if path.len() > MAX_PATH {
+            "…".to_owned()
+        } else {
+            path
+        };
+        Self { path, secret }
+    }
+
+    fn inside(&self, name: &str) -> Self {
+        let mut inside = Self::of(format!("{}.{name}", self.path));
+        inside.secret |= self.secret;
+        inside
+    }
 }
 
 /// Whether `key`, or a table it is in, holds a credential.
@@ -282,9 +326,15 @@ fn in_secret(key: &str) -> bool {
             .any(|(dot, _)| secret_key(&key[..dot]))
 }
 
-fn dotted(section: &str, name: &str) -> String {
-    match section {
-        "" => name.to_owned(),
-        _ => format!("{section}.{name}"),
-    }
+/// The names as one dotted key, in quotes where TOML wants them.
+fn written(names: &[String]) -> String {
+    let names: Vec<_> = names
+        .iter()
+        .map(|name| match name.as_str() {
+            // Not typed yet.
+            "" => String::new(),
+            name => toml_edit::Key::new(name).to_string(),
+        })
+        .collect();
+    names.join(".")
 }

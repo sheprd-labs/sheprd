@@ -57,6 +57,8 @@ fn credentials_are_told_wherever_they_are() {
         "\"\\u0070assword\" = \"hunter2\"",
         "[\"\\u0063hat\".env]\nANYTHING = \"hunter2\"",
         "chat = { \"\\u0065nv\" = { ANYTHING = \"hunter2\" } }",
+        // Words that are no name do not hide the one after them.
+        "chat = { x x, env = { ANYTHING = \"hunter2\" } }",
         // Still being typed.
         "chat = { env = { ANYTHING = \"hunter2",
         "api_token = \"hunter2",
@@ -80,6 +82,26 @@ fn the_setting_at_the_caret_has_its_section() {
     assert_eq!(at("16"), Some("terminal.size"));
     assert_eq!(at("Menlo"), Some("terminal.family"));
     assert_eq!(at("[terminal]"), None);
+}
+
+#[test]
+fn a_name_with_a_dot_is_one_name_to_take_out() {
+    let text = "[chat.env]\n\"A.B\" = \"x\"\nA = { B = \"y\" }\n\n[\"c.d\"]\ne = 1\n";
+    let outline = Outline::of(text);
+    let without = |needle| {
+        let key = outline.setting_at(text.find(needle).unwrap_or(text.len()));
+        (
+            key,
+            key.and_then(|key| crate::config::Config::text_without(text, key))
+                .unwrap_or_default(),
+        )
+    };
+    let (key, left) = without("\"x\"");
+    assert_eq!(key, Some("chat.env.\"A.B\""));
+    assert!(!left.contains("A.B") && left.contains("\"y\""), "{left}");
+    let (key, left) = without("= 1");
+    assert_eq!(key, Some("\"c.d\".e"));
+    assert!(!left.contains("e = 1") && left.contains("A.B"), "{left}");
 }
 
 #[test]
@@ -108,4 +130,14 @@ fn a_broken_file_is_read_to_its_end() {
             assert!(text.get(range).is_some(), "{text:?}");
         }
     }
+}
+
+#[test]
+fn a_long_unfinished_line_is_read_once() {
+    // Searching the rest again for every word, or copying the whole path for
+    // every table, would take the square of the length.
+    let words = format!("chat = {{ {}", "x ".repeat(128 * 1024));
+    assert_eq!(parts(&words).len(), 1 + 128 * 1024);
+    let nested = format!("chat = {}\"hunter2\"", "{ env = ".repeat(32 * 1024));
+    assert_eq!(parts(&nested).last(), Some(&("\"hunter2\"", Part::Secret)));
 }
