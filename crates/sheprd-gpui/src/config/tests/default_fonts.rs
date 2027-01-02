@@ -47,6 +47,52 @@ fn linux_without_adwaita_keeps_dejavu_defaults() {
     assert!(config.missing_fonts.is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_adwaita_warns_only_for_explicit_families() -> anyhow::Result<()> {
+    let fonts = || ["DejaVu Sans", "DejaVu Sans Mono"].map(str::to_owned);
+    for section in ["sidebar", "tabs", "terminal", "ui"] {
+        let mut config = Config::parse(&format!("[{section}]\nfamily = 'Adwaita Sans'"))?;
+        config.resolve_fonts_with(fonts, |_| false);
+        assert_eq!(config.missing_fonts, ["Adwaita Sans"], "{section}");
+        assert_eq!(config.sidebar.family, "DejaVu Sans Mono");
+        assert_eq!(config.tabs.family, "DejaVu Sans Mono");
+        assert_eq!(config.terminal.family, "DejaVu Sans Mono");
+        assert_eq!(config.ui.family, "DejaVu Sans");
+    }
+
+    let mut config = Config::parse("[sidebar]\nsize = 18\n[tabs]\nfallback = []")?;
+    config.resolve_fonts_with(fonts, |_| false);
+    assert!(config.missing_fonts.is_empty());
+    assert_eq!(config.sidebar.size, 18.0);
+    assert_eq!(config.tabs.fallbacks.as_deref(), Some([].as_slice()));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn explicit_adwaita_respects_platform_aliases_and_case() -> anyhow::Result<()> {
+    for alias in [false, true] {
+        let mut choice = Config::parse(
+            "[sidebar]\nfamily = 'Adwaita Sans'\n[terminal]\nfamily = 'Adwaita Sans'",
+        )?;
+        choice.resolve_fonts_with(
+            || {
+                [
+                    "DejaVu Sans Mono",
+                    if alias { "Other" } else { "ADWAITA SANS" },
+                ]
+                .map(str::to_owned)
+            },
+            |family| alias && family == "Adwaita Sans",
+        );
+        assert!(choice.missing_fonts.is_empty());
+        assert_eq!(choice.sidebar.family, "Adwaita Sans");
+        assert_eq!(choice.terminal.family, "Adwaita Sans");
+    }
+    Ok(())
+}
+
 #[test]
 fn missing_linux_defaults_take_the_first_known_alternative() {
     let fonts = installed(&["Ubuntu Mono", "Liberation Mono", "Cantarell", "Noto Sans"]);

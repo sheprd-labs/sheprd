@@ -259,6 +259,7 @@ pub struct Config {
     pub features: Features,
     /// Focus the split terminal pane under the pointer without clicking.
     pub focus_follows_mouse: bool,
+    pub(crate) font_sources: fonts::FamilySources,
     pub github: GitHubConfig,
     /// Where GitLab tokens pasted in the account menu are saved.
     pub gitlab: GitLabConfig,
@@ -501,6 +502,7 @@ impl Default for Config {
             favorite_themes: Vec::new(),
             features: Features::default(),
             focus_follows_mouse: true,
+            font_sources: fonts::FamilySources::default(),
             github: GitHubConfig::default(),
             gitlab: GitLabConfig::default(),
             header_layout: HeaderLayout::default(),
@@ -983,14 +985,13 @@ impl Config {
         config.terminal_backend = herdr_2::backend(settings.terminal_backend);
         config.herdr_2_terminals = config.terminal_backend == TerminalBackend::Core;
         config.herdr_2_scrollback = herdr_2::scrollback(settings.herdr_2_scrollback);
-        for (name, font, settings) in [
-            ("sidebar", &mut config.sidebar, settings.sidebar.font),
-            ("tabs", &mut config.tabs, settings.tabs),
-            ("terminal", &mut config.terminal, settings.terminal),
-            ("ui", &mut config.ui, settings.ui),
-        ] {
-            settings.apply(name, font)?;
-        }
+        let sidebar = settings.sidebar.font;
+        config.font_sources = fonts::FamilySources {
+            sidebar: sidebar.apply("sidebar", &mut config.sidebar)?,
+            tabs: settings.tabs.apply("tabs", &mut config.tabs)?,
+            terminal: settings.terminal.apply("terminal", &mut config.terminal)?,
+            ui: settings.ui.apply("ui", &mut config.ui)?,
+        };
         Ok(config)
     }
 }

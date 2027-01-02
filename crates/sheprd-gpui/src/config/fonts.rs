@@ -71,6 +71,22 @@ pub(super) struct FontSettings {
     padding_y: Option<toml::Value>,
 }
 
+/// A family can be explicitly chosen even when its name matches a default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FamilySource {
+    #[default]
+    Default,
+    Configured,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FamilySources {
+    pub(super) sidebar: FamilySource,
+    pub(super) tabs: FamilySource,
+    pub(super) terminal: FamilySource,
+    pub(super) ui: FamilySource,
+}
+
 impl FontSettings {
     /// Takes the terminal-only keys out of a face that draws no terminal
     /// cells, returning each one present to report as unknown.
@@ -92,10 +108,14 @@ impl FontSettings {
     }
 
     /// Merges this face's configured keys over `font`, then validates the result.
-    pub(super) fn apply(self, name: &'static str, font: &mut FontConfig) -> Result<()> {
-        if let Some(family) = self.family {
-            font.family = family;
-        }
+    pub(super) fn apply(self, name: &'static str, font: &mut FontConfig) -> Result<FamilySource> {
+        let source = match self.family {
+            Some(family) => {
+                font.family = family;
+                FamilySource::Configured
+            }
+            None => FamilySource::Default,
+        };
         if let Some(size) = self.size {
             font.size = size;
         }
@@ -128,7 +148,7 @@ impl FontSettings {
         if !font.size.is_finite() || !FONT_SIZE_RANGE.contains(&font.size) {
             return Err(Error::InvalidFontSize(name).into());
         }
-        Ok(())
+        Ok(source)
     }
 }
 
@@ -314,12 +334,10 @@ impl FontConfig {
 }
 
 impl FontConfig {
-    /// The families the config named for this face: its own unless it is a
-    /// platform default, which resolution substitutes when missing, and every
-    /// fallback. Dot-prefixed names are aliases GPUI resolves itself.
-    fn requested(&self) -> impl Iterator<Item = &str> {
-        let family = (self.family != PLATFORM_FONTS.monospace
-            && self.family != PLATFORM_FONTS.sans)
+    /// Explicit families and fallbacks, excluding GPUI's dot-prefixed aliases.
+    fn requested(&self, source: FamilySource) -> impl Iterator<Item = &str> {
+        let family = (source == FamilySource::Configured
+            || (self.family != PLATFORM_FONTS.monospace && self.family != PLATFORM_FONTS.sans))
             .then_some(self.family.as_str());
         family
             .into_iter()
@@ -518,42 +536,46 @@ impl Config {
         let cjk_script =
             cjk_fonts::preferred_script(&self.language, &sheprd_i18n::system_languages());
         let terminal_detects = self.terminal.fallbacks.is_none();
-        let configured = [&self.sidebar, &self.tabs, &self.terminal, &self.ui];
+        let sources = self.font_sources;
+        let mut configured = [
+            (FontFace::Sidebar, &mut self.sidebar, sources.sidebar),
+            (FontFace::Tabs, &mut self.tabs, sources.tabs),
+            (FontFace::Terminal, &mut self.terminal, sources.terminal),
+            (FontFace::Ui, &mut self.ui, sources.ui),
+        ];
         let requested: BTreeSet<&str> = configured
-            .into_iter()
-            .flat_map(FontConfig::requested)
-            .collect();
-        let check_defaults = configured
             .iter()
-            .any(|face| PLATFORM_FONTS.is_replaceable(&face.family));
-        let detect = configured.iter().any(|face| face.fallbacks.is_none());
+            .flat_map(|(_, face, source)| face.requested(*source))
+            .collect();
+        let check_defaults = configured.iter().any(|(_, face, source)| {
+            *source == FamilySource::Default && PLATFORM_FONTS.is_replaceable(&face.family)
+        });
+        let detect = configured
+            .iter()
+            .any(|(_, face, _)| face.fallbacks.is_none());
         if requested.is_empty() && !check_defaults && !detect {
             return;
         }
         let installed: BTreeSet<String> = installed().into_iter().collect();
         self.missing_fonts = missing_families(requested, &installed, resolves_alias);
-        // Keep the previous monospace navigation on Linux without Adwaita.
-        // Resolve its usual alternatives in the same pass as the terminal.
-        if cfg!(target_os = "linux") && !installed.contains(PLATFORM_FONTS.sans) {
-            for face in [&mut self.sidebar, &mut self.tabs] {
-                if face.family == PLATFORM_FONTS.sans {
-                    face.family = PLATFORM_FONTS.monospace.into();
-                }
+        for (role, face, source) in &mut configured {
+            if *source == FamilySource::Configured && !self.missing_fonts.contains(&face.family) {
+                // The platform may accept an alias or different capitalization.
+                continue;
+            }
+            // Keep navigation and terminal cells monospace without Adwaita.
+            if cfg!(target_os = "linux")
+                && *role != FontFace::Ui
+                && face.family == PLATFORM_FONTS.sans
+                && !installed.contains(PLATFORM_FONTS.sans)
+            {
+                face.family = PLATFORM_FONTS.monospace.into();
+            }
+            if let Some(family) = PLATFORM_FONTS.substitute(&face.family, &installed) {
+                face.family = family;
             }
         }
-        let mut faces = [
-            &mut self.sidebar,
-            &mut self.tabs,
-            &mut self.terminal,
-            &mut self.ui,
-        ];
-        if check_defaults {
-            for face in faces.iter_mut() {
-                if let Some(family) = PLATFORM_FONTS.substitute(&face.family, &installed) {
-                    face.family = family;
-                }
-            }
-        }
+        let faces = configured.map(|(_, face, _)| face);
         if faces.iter().all(|face| face.fallbacks.is_some()) {
             return;
         }
@@ -584,11 +606,12 @@ impl Config {
     /// The file keeps the chosen family, so a fixed renderer picks it up again.
     pub(super) fn replace_undrawable_fonts(&mut self, undrawable: impl Fn(&str) -> bool) {
         let defaults = Config::default();
-        for (face, default) in [
-            (&mut self.sidebar, defaults.sidebar),
-            (&mut self.tabs, defaults.tabs),
-            (&mut self.terminal, defaults.terminal),
-            (&mut self.ui, defaults.ui),
+        let sources = &mut self.font_sources;
+        for (face, default, source) in [
+            (&mut self.sidebar, defaults.sidebar, &mut sources.sidebar),
+            (&mut self.tabs, defaults.tabs, &mut sources.tabs),
+            (&mut self.terminal, defaults.terminal, &mut sources.terminal),
+            (&mut self.ui, defaults.ui, &mut sources.ui),
         ] {
             if face.family != default.family && undrawable(&face.family) {
                 tracing::warn!(
@@ -597,6 +620,7 @@ impl Config {
                     "Font embeds bitmap glyphs the renderer cannot draw; using the default family"
                 );
                 face.family = default.family;
+                *source = FamilySource::Default;
             }
         }
     }
