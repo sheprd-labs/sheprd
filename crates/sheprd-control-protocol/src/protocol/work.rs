@@ -178,6 +178,12 @@ pub enum WorkOp {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// A shell beside the caller's own pane, in its tab: below it, or to its
+    /// right. Focus stays where it is.
+    SplitPane {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        right: bool,
+    },
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -307,6 +313,10 @@ pub enum Reply {
     SpaceRenamed {
         space: SpaceRenameInfo,
     },
+    /// The pane `sheprd tab split` opened, by its terminal's ID on its host.
+    PaneSplit {
+        pane: String,
+    },
 }
 
 /// One space the app keeps on the caller's host.
@@ -400,6 +410,9 @@ pub struct WorktreeInfo {
     pub shared_checkout: Option<String>,
 }
 
+/// How long `tab split` may wait for its shell to start.
+pub const SPLIT_WAIT_SECONDS: u64 = 20;
+
 /// How long a creation without the dialog may take before the app answers
 /// that it timed out: Git may pull an existing checkout of the branch.
 pub const CREATE_WAIT_SECONDS: u64 = 120;
@@ -429,6 +442,7 @@ impl WorkOp {
             Self::ClosedList { .. } | Self::ClosedForget(_) => closed::CHECK_WAIT_SECONDS,
             Self::SpaceCreate { .. } => SPACE_CREATE_WAIT_SECONDS,
             Self::Chat { chat } => chat.wait_seconds(),
+            Self::SplitPane { .. } => SPLIT_WAIT_SECONDS,
             Self::TeleportAuto(auto) if auto.waits() => teleport::DECIDE_WAIT_SECONDS,
             _ => 0,
         }

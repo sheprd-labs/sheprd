@@ -39,6 +39,7 @@ chat-shortcuts-palette-results = { $count ->
 }
 chat-shortcuts-palette-skills = Навыки
 chat-shortcuts-palette-model = Сменить модель
+chat-shortcuts-palette-terminal = Открыть терминал под этим чатом
 chat-shortcuts-palette-wait = Встанет в очередь до конца этого хода
 chat-shortcuts-palette-standalone = Сначала отправьте или очистите черновик и вложения
 chat-shortcuts-approve = Выполнить «{ $shortcut }»?

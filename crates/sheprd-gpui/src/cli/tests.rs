@@ -57,6 +57,7 @@ mod space_create;
 mod space_rename;
 mod suggest;
 mod tab_finished;
+mod tab_split;
 mod ui_agent_group;
 mod ui_agents;
 mod ui_panel;

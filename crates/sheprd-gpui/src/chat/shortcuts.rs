@@ -3,6 +3,7 @@
 pub(super) mod approve;
 mod quick;
 pub(super) mod run;
+pub(super) mod terminal;
 
 use crate::window::update_here::UpdateHere as _;
 use crate::{
@@ -104,6 +105,8 @@ pub(super) enum Completion<'a> {
     Shortcut(&'a TextShortcut),
     Resume,
     Suggestions,
+    /// A shell below the chat.
+    Terminal,
     Model(&'a str),
     Command(&'a SlashCommand),
 }
@@ -153,6 +156,7 @@ impl Completion<'_> {
             Self::Shortcut(shortcut) => Choice::Shortcut(shortcut.id.clone()),
             Self::Resume => Choice::Resume,
             Self::Suggestions => Choice::Suggestions,
+            Self::Terminal => Choice::Terminal,
             Self::Model(id) => Choice::Model(id.to_owned()),
             Self::Command(command) => Choice::Command(command.name.clone()),
         }
@@ -165,6 +169,7 @@ pub(super) enum Choice {
     Shortcut(String),
     Resume,
     Suggestions,
+    Terminal,
     Model(String),
     Command(String),
 }
@@ -193,6 +198,7 @@ struct Filter<'a> {
     inline: bool,
     resume: bool,
     suggestions: bool,
+    terminal: bool,
     live: bool,
 }
 
@@ -214,6 +220,7 @@ fn choices<'a>(
                 || name.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
                 || !seen.insert(name)
                 || name == next_steps::COMMAND
+                || (filter.terminal && name == terminal::COMMAND)
                 || (filter.resume && name == resume::COMMAND)
             {
                 continue;
@@ -266,12 +273,18 @@ fn choices<'a>(
         if filter.suggestions && next_steps::COMMAND.starts_with(&query) {
             rows.push(Completion::Suggestions);
         }
+        if filter.terminal && terminal::COMMAND.starts_with(&query) {
+            rows.push(Completion::Terminal);
+        }
         // Exact local commands take precedence over similarly named agent commands and shortcuts.
         if filter.inline && filter.resume && query == resume::COMMAND {
             return vec![Completion::Resume];
         }
         if filter.inline && filter.suggestions && query == next_steps::COMMAND {
             return vec![Completion::Suggestions];
+        }
+        if filter.inline && filter.terminal && query == terminal::COMMAND {
+            return vec![Completion::Terminal];
         }
     }
     if includes(Category::Shortcuts) {
@@ -392,6 +405,7 @@ impl ChatPane {
                 resume: resume && (draft.is_empty() || resume::offered(draft)),
                 suggestions: draft.is_empty()
                     || slash_query(draft).is_some_and(|q| next_steps::COMMAND.starts_with(q)),
+                terminal: terminal::offered(draft),
             },
         )
     }
@@ -833,6 +847,7 @@ impl SheprdWindow {
                 }
                 return self.open_chat_suggestions(pane_id, window, cx);
             }
+            Completion::Terminal => return self.open_chat_terminal(pane_id, window, cx),
             Completion::Resume => {
                 if pane.long_form.open {
                     self.toggle_chat_long_form(pane_id, window, cx);

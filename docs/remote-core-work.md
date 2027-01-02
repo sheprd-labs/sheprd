@@ -11,7 +11,7 @@ the same way. If no window claims the request within 15 seconds it takes the
 request back and reports what the local control socket said (exit 3 when no app
 runs there).
 
-Supported entrypoints are `tab [list]`, `tab close-finished [ID...] [--dry-run]`,
+Supported entrypoints are `tab [list]`, `tab split [down|right]`, `tab close-finished [ID...] [--dry-run]`,
 `worktree status|mute|unmute|list|create|open|delete`,
 `notes list|get|set|clear`, `progress`, `scripts setup|run`, `checkpoint restore`,
 `teleport` in all its forms, `chat new`, and `fan-out`. `--json` and `--window ID` are honored.
@@ -64,6 +64,10 @@ and scripts list require the full binary on the host.
   returns an actionable `closed`/`skipped` summary. Following Sheprd's
   non-interrupting tab-close policy (finished tabs have no work in flight), it
   does not open a focus-stealing modal dialog; use `--dry-run` to preview first.
+
+- `tab split` opens a shell beside the caller's own terminal only, on its host,
+  and answers with its ID there. It takes no pane or command, and changes neither
+  the tab in front nor the keyboard.
 
 ## Transport and bounds
 

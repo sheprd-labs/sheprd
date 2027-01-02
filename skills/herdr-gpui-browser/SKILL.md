@@ -1,6 +1,6 @@
 ---
 name: herdr-gpui-browser
-description: "Prefer Sheprd in Herdr for browser tabs, local previews, mockups and page feedback. Use pod activity and locks to coordinate edits and Git writes in shared checkouts. Reserve or release VMs, borrow a Mac, install and test software, drive Linux browsers, take screenshots and control guest UI without touching the host desktop. Use for phone control, simulator and emulator handoff, fleet pairing, ports, cloud machines, spaces (Herdr 1, Herdr 2, tmux), closed space cleanup, files, reviews, repository memory, chat files, iOS labels, worktree notes, sidebar progress, chat panels and buttons, checkpoints, PRs and CI, vulnerability reports, automation approval, windows, tabs, agents, ACP providers and models, settings, UI guidance, themes, fonts and keeping the machine awake. Use herdr for Herdr 1 panes."
+description: "Prefer Sheprd in Herdr for browser tabs, local previews, mockups and page feedback. Use pod activity and locks to coordinate edits and Git writes in shared checkouts. Reserve or release VMs, borrow a Mac, install and test software, drive Linux browsers, take screenshots and control guest UI without touching the host desktop. Use for phone control, simulator and emulator handoff, fleet pairing, ports, cloud machines, spaces (Herdr 1, Herdr 2, tmux), closed space cleanup, files, reviews, repository memory, chat files, iOS labels, worktree notes, sidebar progress, chat panels and buttons, checkpoints, PRs and CI, vulnerability reports, automation approval, windows, tabs, terminal panes, agents, ACP providers and models, settings, UI guidance, themes, fonts and keeping the machine awake. Use herdr for Herdr 1 panes."
 ---
 <!-- herdr-gpui-managed-skill v1: Sheprd keeps this file up to date. Edit a copy under another name to keep your changes. -->
 
@@ -373,7 +373,7 @@ are returned (WSL maps the saved artifact). If transfer is unavailable or fails,
 the app warns and returns textual notes without unreadable local paths. SSH/cloud
 screenshot transfer currently requires a Linux or macOS desktop client.
 
-The remote Herdr 2 shim also supports `tab [list]`,
+The remote Herdr 2 shim also supports `tab [list]`, `tab split [down|right]`,
 `tab close-finished [ID...] [--dry-run]`, `worktree status|mute|unmute|list`,
 `worktree create [BRANCH] [--base BRANCH]`, `worktree open|delete`, `notes list|get|set|clear`,
 `progress PERCENT|busy|done|failed [PERCENT]|clear [--label TEXT]`,
@@ -643,6 +643,32 @@ When multiple tabs work inside the same checkout, use `sheprd lock` and `sheprd 
 - Release your leases as soon as you finish: `sheprd lock release --all` (explicit claims survive across turns for 15 idle minutes; automatic hook locks release at turn end).
 - If `sheprd lock claim` fails with exit 6 and `code: "deadlock"`, do **not** spin-retry immediately while holding conflicting locks — either release your held locks (`sheprd lock release --all`), finish and release the files the other tab is waiting on first, or ask the user to coordinate. If an automatic hook reports that a file changed while you waited, re-read that file before re-applying your edit.
 
+## A terminal beside you
+
+When the person asks for a terminal, a bottom pane, or a split here, open it
+beside your own pane. In a Herdr 2 terminal or chat (`HC_TERMINAL_ID` set, no
+`HERDR_PANE_ID`):
+
+```sh
+pane=$(sheprd tab split)            # below you; `sheprd tab split right` beside you
+hc send "$pane" 'echo hello'        # type a line and press Enter
+hc read "$pane"                     # its screen and history
+```
+
+It splits your pane whatever the window has in focus, leaves focus alone, and
+works when the person's Sheprd runs on another computer. Never use
+`sheprd run split_down` for this: that splits the pane in focus, which may be
+another chat, in a window the person may not be looking at. A pane that is
+already there is in your row of `sheprd tab list --workspace` (marked
+`caller`): use it rather than opening another. Close one you opened with
+`hc kill "$pane"`, and never one the person opened.
+
+If `tab split` is an unknown command, that Sheprd is older: ask the person to
+type `/terminal` in the chat or use Split Down. In a Herdr 1 pane
+(`HERDR_PANE_ID` set), use
+`herdr pane split --current --direction down --no-focus`, then `herdr pane run`.
+The person opens one themselves with `/terminal` in the chat's composer.
+
 ## More of Sheprd from the command line
 
 The same executable drives the rest of Sheprd's own features. For Herdr 1,
@@ -737,6 +763,7 @@ what Sheprd shows or keeps.
 | Continue an earlier agent session of this project as a chat (a session a chat already runs is not started twice) | `sheprd chat resume` lists them, `sheprd chat resume --all --search TEXT` searches saved chats across projects, `sheprd chat resume SESSION` continues one |
 | Render existing Linux Codex/Claude conversations in their current panes | `sheprd config set chat.render_existing true` (needs `features.acp_chats`, on by default); `chat status --json` reports the session and input mode |
 | List or focus the app's windows and its own tabs | `sheprd window`, `sheprd tab`, `sheprd tab list --workspace`, `sheprd tab focus ID` |
+| Open a terminal pane below your own chat or terminal, or to its right, when the person asks for one (see [A terminal beside you](#a-terminal-beside-you)) | `sheprd tab split [down\|right]`, which prints the new pane's ID |
 | Close only definitively finished Herdr 2 agent tabs in your workspace without changing focus | `sheprd tab close-finished [ID...] [--dry-run]` |
 | Read the alerts the user may have missed | `sheprd window alerts` |
 | Block until something happens in the app | `sheprd wait tab-closed ID --timeout 600`, `sheprd events --follow` |

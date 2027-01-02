@@ -1983,6 +1983,10 @@ press Enter for the first match to put it in the composer. You can edit it
 before sending. Escape closes the picker. The [command line](cli.md) lists
 the same suggestions with `sheprd chat suggestions`.
 
+On desktop, type `/terminal` and press Enter to open a shell below the chat, in
+its folder, with the keyboard in it. It does what **Split Down** does. An agent
+opens one with `sheprd tab split`, which leaves the keyboard where it is.
+
 On iPhone, iPad and Android, the **+** sheet of a chat has a **Suggestions**
 tab with up to 100 suggestions from the loaded messages, also after ✕ or a
 tap put them away. **Suggested now** holds what the chat offers at the moment,

@@ -80,8 +80,13 @@ fn suite_install_verifies_before_publishing_and_preserves_existing_tools() -> an
         "sheprd-machine-broker",
         "herdr-core",
     ] {
-        // macOS can refuse a relocated system executable. Keep it in place.
-        std::os::unix::fs::symlink("/bin/echo", bin.join(name))?;
+        // A script, as macOS can refuse a relocated system executable, and
+        // `echo` may be all of coreutils, which goes by the name it runs as.
+        crate::test_executable::write(
+            &bin.join(name),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\"\n",
+            0o755,
+        )?;
     }
     let package = root.join("package.tar");
     assert!(
@@ -95,6 +100,33 @@ fn suite_install_verifies_before_publishing_and_preserves_existing_tools() -> an
     let links = root.join(".local/bin");
     fs::create_dir_all(&links)?;
     fs::write(links.join("herdr-core"), "custom")?;
+    // Only the tools the script runs: a Sheprd installed on this computer
+    // must not count as the host's own.
+    let tools = root.join("tools");
+    fs::create_dir(&tools)?;
+    for name in [
+        "bsdtar",
+        "cat",
+        "dirname",
+        "ln",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "readlink",
+        "rm",
+        "rmdir",
+        "sha256sum",
+        "shasum",
+        "tar",
+    ] {
+        for dir in ["/usr/bin", "/bin"] {
+            let tool = std::path::Path::new(dir).join(name);
+            if tool.exists() {
+                std::os::unix::fs::symlink(tool, tools.join(name))?;
+                break;
+            }
+        }
+    }
     let run = |sum: &str| -> anyhow::Result<bool> {
         let body = script(SuiteArchive::Arch, sum).replace(
             crate::remote_update::APP_CANDIDATES,
@@ -103,7 +135,7 @@ fn suite_install_verifies_before_publishing_and_preserves_existing_tools() -> an
         Ok(Command::new("/bin/sh")
             .env_clear()
             .env("HOME", root)
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", &tools)
             .args(["-ec", &body])
             .stdin(Stdio::from(fs::File::open(&package)?))
             .stderr(Stdio::inherit())

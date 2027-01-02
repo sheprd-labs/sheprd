@@ -196,6 +196,11 @@ impl SheprdWindow {
                 "/suggestions".into(),
                 fl!("chat-suggestions-command"),
             ),
+            Completion::Terminal => (
+                "chat-terminal-completion".into(),
+                "/terminal".into(),
+                fl!("chat-shortcuts-palette-terminal"),
+            ),
             Completion::Model(_) => (
                 "chat-model-completion".into(),
                 "/model".into(),
@@ -276,7 +281,10 @@ impl SheprdWindow {
                         )
                     }
                 }
-                Completion::Resume | Completion::Suggestions | Completion::Model(_) => (
+                Completion::Resume
+                | Completion::Suggestions
+                | Completion::Terminal
+                | Completion::Model(_) => (
                     "chat-completion-action-open",
                     fl!("chat-shortcuts-palette-action-open"),
                 ),
@@ -286,7 +294,10 @@ impl SheprdWindow {
             ""
         } else if !browser {
             match row {
-                Completion::Resume | Completion::Suggestions | Completion::Model(_) => "›",
+                Completion::Resume
+                | Completion::Suggestions
+                | Completion::Terminal
+                | Completion::Model(_) => "›",
                 _ => "",
             }
         } else if matches!(row, Completion::Command(_)) {

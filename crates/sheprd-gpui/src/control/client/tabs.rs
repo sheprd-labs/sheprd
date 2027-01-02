@@ -14,6 +14,7 @@ use crate::{
                 AgentStatus, CloseFinishedSummary, MachineImageInfo, MachineInfo, Reply, TabInfo,
                 TabKind, TabOp,
             },
+            work,
         },
     },
 };
@@ -200,6 +201,16 @@ fn close_finished(
     }
 }
 
+/// Prints the new pane's ID alone, for a script to pass on.
+fn split(right: bool, context: &Context) -> crate::Result<Output> {
+    match context.call(Request::Work, work::WorkOp::SplitPane { right })? {
+        Response::Work {
+            reply: work::Reply::PaneSplit { pane },
+        } => Output::data(pane.clone(), &serde_json::json!({ "pane": pane })),
+        response => Err(unexpected(response)),
+    }
+}
+
 /// Closes the tab `id`. The chat whose agent does learns which panes went,
 /// which only the list of tabs says.
 pub(super) fn close(id: u64, context: &Context) -> crate::Result<Output> {
@@ -244,6 +255,7 @@ pub(super) fn tab(command: TabCommand, context: &Context) -> crate::Result<Outpu
         TabCommand::Focus { id } => context.act(Request::Tab, TabOp::Focus { id }),
         TabCommand::Close { id } => close(id, context),
         TabCommand::CloseFinished { ids, dry_run } => close_finished(ids, dry_run, context),
+        TabCommand::Split { right } => split(right, context),
     }
 }
 

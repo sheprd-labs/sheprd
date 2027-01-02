@@ -32,6 +32,7 @@ chat-shortcuts-palette-hint-navigate = ↑↓ 选择
 chat-shortcuts-palette-results = { $count } 项结果
 chat-shortcuts-palette-skills = 技能
 chat-shortcuts-palette-model = 更改模型
+chat-shortcuts-palette-terminal = 在此聊天下方打开终端
 chat-shortcuts-palette-wait = 排队，本轮结束后运行
 chat-shortcuts-palette-standalone = 请先发送或清空草稿和附件
 chat-shortcuts-approve = 运行“{ $shortcut }”？
