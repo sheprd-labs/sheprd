@@ -310,6 +310,12 @@ pub(super) const CORE: &[Entry] = &[
     ),
     entry(
         Section::StatusBar,
+        "status-agents",
+        "settings-status-agents",
+        "settings-status-agents-description",
+    ),
+    entry(
+        Section::StatusBar,
         "status-hosts",
         "settings-status-hosts",
         "settings-status-hosts-description",

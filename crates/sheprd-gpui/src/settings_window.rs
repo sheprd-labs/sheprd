@@ -30,7 +30,7 @@ pub(crate) use open::open_chat;
 #[cfg(test)]
 use open::open_with;
 use open::{SettingsWindowHandle, open_now};
-pub(crate) use open::{open, open_place};
+pub(crate) use open::{open, open_place, open_plugins};
 pub(crate) use pages::fleet::{Pending as FleetPending, open as open_fleet};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use pages::machines::{

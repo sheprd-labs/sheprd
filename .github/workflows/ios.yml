@@ -90,11 +90,15 @@ jobs:
     # iOS 26 SDK, which App Store Connect stops accepting in April 2027, and
     # the next step checks the SDK whichever runner takes the job.
     runs-on: ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))) && vars.CI_IOS_RUNNER || '"xcode-27"') }}
-    # The job takes 24 to 29 minutes on our own Macs and about twice that on
-    # GitHub's, so 45 cancelled runs that were passing.
+    # A pull request takes about 15 minutes on our own Macs, besides waiting
+    # for one, and over an hour on GitHub's.
     timeout-minutes: 80
     permissions:
       contents: read
+    env:
+      # No phone runs the Intel simulator's code, so pull requests leave it
+      # out; main still builds it.
+      INTEL_SIMULATOR: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,9 +157,11 @@ jobs:
           python3 tools/test_testflight.py
           python3 tools/test_privacy.py
           python3 tools/test_app_store.py
+          archs=()
+          [ "$INTEL_SIMULATOR" != 0 ] || archs=(ARCHS=arm64)
           xcodebuild -project SheprdRemote.xcodeproj -scheme SheprdRemote \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO -quiet build
+            CODE_SIGNING_ALLOWED=NO ${archs[@]+"${archs[@]}"} -quiet build
       - name: The store app carries no live editing (MoonLive)
         run: sh ios/tools/luau_store_audit.sh
 

@@ -27,6 +27,7 @@ fn started(lines: &Lines) -> (Feeds, Heard) {
     main.start(&handle).unwrap();
     let quiet = || Feed::new(lines.clone());
     let feeds = Feeds {
+        agents: quiet(),
         details_scopes: Default::default(),
         device_load: quiet(),
         load: quiet(),

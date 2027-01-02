@@ -9,13 +9,20 @@
 # not committed.
 #
 # PROFILE=debug builds faster for local work; the default is release.
+# INTEL_SIMULATOR=0 leaves the Intel simulator out, a quarter of the work: an
+# Xcode build for the generic simulator then needs ARCHS=arm64.
 set -eu
 cd "$(dirname "$0")/../.."
 
 profile=${PROFILE:-release}
 out=ios/SheprdRemoteCore/Frameworks/SheprdFleetFFI.xcframework
 headers=ios/SheprdRemoteCore/FleetFFI/include
-targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin"
+targets="aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin"
+simulators=aarch64-apple-ios-sim
+if [ "${INTEL_SIMULATOR:-1}" != 0 ]; then
+    targets="$targets x86_64-apple-ios"
+    simulators="$simulators x86_64-apple-ios"
+fi
 # The app's deployment target, so the library links without warnings.
 export IPHONEOS_DEPLOYMENT_TARGET=26.0
 export MACOSX_DEPLOYMENT_TARGET=26.0
@@ -31,11 +38,14 @@ for target in $targets; do
     cargo build --locked $flag -p sheprd-fleet-ffi --lib --target "$target"
 done
 lib() { echo "target/$1/$profile/libsheprd_fleet_ffi.a"; }
-# One simulator library for both architectures: an XCFramework takes one
+# One simulator library for every architecture: an XCFramework takes one
 # per platform.
 simulator=target/ios-simulator/$profile
 mkdir -p "$simulator"
-lipo -create "$(lib aarch64-apple-ios-sim)" "$(lib x86_64-apple-ios)" -output "$simulator/libsheprd_fleet_ffi.a"
+slices=
+for target in $simulators; do slices="$slices $(lib "$target")"; done
+# shellcheck disable=SC2086
+lipo -create $slices -output "$simulator/libsheprd_fleet_ffi.a"
 args="-library $(lib aarch64-apple-ios) -headers $headers"
 args="$args -library $simulator/libsheprd_fleet_ffi.a -headers $headers"
 args="$args -library $(lib aarch64-apple-darwin) -headers $headers"

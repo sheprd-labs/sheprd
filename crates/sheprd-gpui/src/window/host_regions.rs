@@ -5,6 +5,7 @@
 
 use super::SheprdWindow;
 use crate::fonts::StyledFont as _;
+use crate::overview::QUESTION_PADDING;
 use crate::session_model::Sessions;
 use crate::sidebar::{ActivityPanel, BAR_WIDTH, SidebarMode};
 use gpui::{AnyElement, AnyView, Context, Div, Empty, Window, div, prelude::*, px, rgb};
@@ -24,6 +25,10 @@ pub enum Region {
     /// Search and virtualized results inside the new worktree dialog.
     WorktreeListing,
     Agents,
+    /// What the agent the status bar is about asks, with its answers. A host
+    /// that mounts it says that it draws the bar's squares, by a plugin; only
+    /// its shell may, as an answer can allow a command.
+    AgentQuestion,
     /// The device picker under the sidebar's lists, as the sidebar ends with
     /// it, while `[sidebar] device_footer` shows it.
     Devices,
@@ -312,6 +317,26 @@ impl SheprdWindow {
                 self.append_overlays(&mut root, window, cx);
                 root.into_any_element()
             }
+            Region::AgentQuestion => {
+                self.note_hosted(Hosted::Agents, cx);
+                let list = self.hosted_list_probe();
+                match self.render_squares_question(cx) {
+                    Some(question) => self
+                        .region_root()
+                        .bg(self.fill().panel(self.theme.surface))
+                        .relative()
+                        // The gap after the squares.
+                        .pl(px(QUESTION_PADDING))
+                        .child(question)
+                        .children(list)
+                        .into_any_element(),
+                    None => div()
+                        .relative()
+                        .size_full()
+                        .children(list)
+                        .into_any_element(),
+                }
+            }
             Region::Panel => {
                 self.note_hosted(Hosted::Panel, cx);
                 // An activity section or a mod app covers the body, and the
@@ -420,8 +445,9 @@ impl SheprdWindow {
     }
 
     /// A layout can unmount the menu or panel while reusing the body.
-    pub(super) fn hosted_frame_sweeps(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    pub(super) fn hosted_frame_sweeps(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
         [
+            self.hosted_sweep(Hosted::Agents, cx).into_any_element(),
             self.hosted_sweep(Hosted::MenuBar, cx).into_any_element(),
             self.hosted_sweep(Hosted::Panel, cx).into_any_element(),
         ]
@@ -429,6 +455,7 @@ impl SheprdWindow {
 
     fn hosted_sweep(&self, region: Hosted, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let seen = match region {
+            Hosted::Agents => self.overview.squares.plugged_seen.clone(),
             Hosted::MenuBar => self.hosted_menu_bar_seen.clone(),
             Hosted::Panel => self.hosted_panel_seen.clone(),
         };
@@ -506,6 +533,8 @@ impl SheprdWindow {
 /// A region the main body draws itself until a host mounts it.
 #[derive(Clone, Copy)]
 enum Hosted {
+    /// The status bar's squares, which a plugin draws.
+    Agents,
     MenuBar,
     Panel,
 }
@@ -514,6 +543,10 @@ impl Hosted {
     /// Whether the host draws it, and whether it did this frame.
     fn of(self, view: &mut SheprdWindow) -> (&mut bool, &std::cell::Cell<bool>) {
         match self {
+            Self::Agents => {
+                let squares = &mut view.overview.squares;
+                (&mut squares.plugged, &squares.plugged_seen)
+            }
             Self::MenuBar => (&mut view.hosted_menu_bar, &view.hosted_menu_bar_seen),
             Self::Panel => (&mut view.hosted_panel, &view.hosted_panel_seen),
         }

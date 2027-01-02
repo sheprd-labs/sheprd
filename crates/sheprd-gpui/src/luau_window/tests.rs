@@ -1,4 +1,5 @@
-use crate::luau_window::{Action, Data, Feed, Menu, action};
+use crate::embed::{Drag, Menu};
+use crate::luau_window::{Action, Data, Feed, action};
 
 fn data(value: &serde_json::Value) -> Data {
     match value {
@@ -144,14 +145,14 @@ fn a_dropped_row_and_a_dragged_edge_become_their_actions() {
     assert_eq!(
         edge("down", 2.0),
         Some(Action::SidebarWidth {
-            phase: super::Drag::Down { reset: true },
+            phase: Drag::Down { reset: true },
             dx: 12.5
         })
     );
     assert_eq!(
         edge("move", 1.0),
         Some(Action::SidebarWidth {
-            phase: super::Drag::Move,
+            phase: Drag::Move,
             dx: 12.5
         })
     );
@@ -327,6 +328,8 @@ mod lists_rule;
 mod moondata;
 mod new_worktree;
 mod pages;
+#[allow(clippy::unwrap_used)]
+mod plugins;
 mod settled_rows;
 mod stock_chrome;
 mod three_pane;
