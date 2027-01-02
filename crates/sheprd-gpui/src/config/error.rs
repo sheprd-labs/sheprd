@@ -98,6 +98,8 @@ pub enum Error {
     TooManyFontFallbacks(&'static str),
     #[error("Sheprd has no setting {}; config-gpui.toml lists every setting", .0.join(", "))]
     UnknownKeys(Vec<String>),
+    #[error("the settings file changed since it was opened")]
+    ChangedElsewhere,
     #[error("Unknown sidebar layout {0:?}")]
     UnknownLayout(String),
     // keep-sorted end

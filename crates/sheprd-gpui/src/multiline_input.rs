@@ -9,13 +9,12 @@ use std::ops::Range;
 
 use gpui::{
     Bounds, ContentMask, Context, CursorStyle, FocusHandle, MouseButton, Pixels, Point, Role,
-    ScrollDelta, ScrollEvent, SharedString, TextAlign, TextRun, UnderlineStyle, Window, canvas,
-    div, fill, point, prelude::*, px, rgb, size,
+    ScrollDelta, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point,
+    prelude::*, px, rgb, size,
 };
 
 use crate::{
     actions,
-    caret::Carets,
     config::{Config, FontConfig, Theme},
     direction,
     fonts::StyledFont,
@@ -24,14 +23,22 @@ use crate::{
     words,
 };
 
+mod code;
 mod files;
 mod handler;
 mod history;
 mod keys;
 mod names;
+mod shape;
 
+pub(crate) use code::{CodeLook, Ink};
 pub(crate) use history::{DropId, MAX_HISTORY_BYTES};
 pub(crate) use names::{FileKey, Names};
+pub(crate) use shape::visual_rows;
+use shape::{
+    CaretSpot, LineShape, caret_position, line_range, row_left, rows_total, shape_lines,
+    total_height,
+};
 
 pub struct MultilineInput {
     pub focus: FocusHandle,
@@ -76,6 +83,12 @@ pub struct MultilineInput {
     /// The names of the prompt's files, for the text to take once the input
     /// method is done composing.
     waiting: Option<Names>,
+    /// How the field shows a file's source, for an owner that edits one.
+    code: Option<Box<CodeLook>>,
+    /// The text `code` fits, to tell an edit from.
+    code_text: String,
+    /// The scroll observers last heard of, while the field shows source.
+    laid_scroll: Option<Pixels>,
 }
 
 /// Rows of text the field shows at once; past this it scrolls.
@@ -85,252 +98,6 @@ const FALLBACK_WRAP_WIDTH: f32 = 640.;
 
 /// Owners use this to persist edits, including undo and redo.
 pub struct Changed;
-
-/// One logical line's shaping: the wrapped rows, and the carets of the
-/// unwrapped line for resolving where a byte offset or a click lands.
-struct LineShape {
-    /// Byte range of the line in the whole text; no line holds the newline.
-    range: Range<usize>,
-    wrapped: gpui::WrappedLine,
-    carets: Carets,
-    /// One entry per visual row, in painting order.
-    rows: Vec<RowShape>,
-}
-
-impl LineShape {
-    fn len(&self) -> usize {
-        self.range.end - self.range.start
-    }
-}
-
-#[derive(Clone, Copy)]
-struct RowShape {
-    /// Byte range of the visual row within the line's own text. A row starts
-    /// at its wrap boundary glyph.
-    start: usize,
-    end: usize,
-    /// Where the row's first glyph sits, in unwrapped coordinates.
-    start_x: f32,
-    /// Where the row ends, in unwrapped coordinates: the next row's start,
-    /// or the line's width.
-    end_x: f32,
-}
-
-impl RowShape {
-    fn width(&self) -> f32 {
-        (self.end_x - self.start_x).max(0.)
-    }
-}
-
-/// Where a byte offset of the text sits among the shaped rows.
-#[derive(Clone, Copy)]
-struct CaretSpot {
-    line: usize,
-    row: usize,
-    /// The caret's x in unwrapped coordinates of its line.
-    x: f32,
-    /// The row's top edge, measured from the field's top, unscrolled.
-    y: Pixels,
-}
-
-fn is_rtl() -> bool {
-    direction::is_rtl()
-}
-
-/// The x of a row's left edge within the bounds: rows set against the
-/// leading edge, which is the right one in RTL.
-fn row_left(bounds: Bounds<Pixels>, row: &RowShape) -> Pixels {
-    if is_rtl() {
-        bounds.right() - px(row.width())
-    } else {
-        bounds.left()
-    }
-}
-
-/// The row a byte offset of the text lands on, and where in it.
-fn caret_position(lines: &[LineShape], line_height: Pixels, offset: usize) -> Option<CaretSpot> {
-    let mut y = px(0.);
-    for (line_index, line) in lines.iter().enumerate() {
-        if offset > line.range.end {
-            y += line_height * line.rows.len() as f32;
-            continue;
-        }
-        let local = offset.saturating_sub(line.range.start).min(line.len());
-        let row = line
-            .rows
-            .iter()
-            .position(|row| local < row.end)
-            .unwrap_or(line.rows.len() - 1);
-        return Some(CaretSpot {
-            line: line_index,
-            row,
-            x: f32::from(line.carets.x(local)),
-            y: y + line_height * row as f32,
-        });
-    }
-    None
-}
-
-/// Per visual row, its byte range within its line and its x extent in the
-/// line's unwrapped coordinates.
-fn row_table(wrapped: &gpui::WrappedLineLayout, len: usize) -> Vec<RowShape> {
-    let boundaries = wrapped.wrap_boundaries();
-    let mut rows = Vec::with_capacity(boundaries.len() + 1);
-    let mut start = 0;
-    let mut start_x = 0.0f32;
-    for boundary in boundaries {
-        let glyph = &wrapped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
-        let (byte, x) = (glyph.index, f32::from(glyph.position.x));
-        rows.push(RowShape {
-            start,
-            end: byte,
-            start_x,
-            end_x: x,
-        });
-        start = byte;
-        start_x = x;
-    }
-    rows.push(RowShape {
-        start,
-        end: len,
-        start_x,
-        end_x: f32::from(wrapped.unwrapped_layout.width),
-    });
-    rows
-}
-
-/// The underline for text the input method marked, over the whole text:
-/// painting splits it across rows like any other glyph.
-fn marked_runs(text: &str, marked: Range<usize>, base: &TextRun) -> Vec<TextRun> {
-    let marked = marked.start.min(text.len())..marked.end.min(text.len());
-    let underline = UnderlineStyle {
-        color: Some(base.color),
-        thickness: px(1.),
-        wavy: false,
-    };
-    [
-        TextRun {
-            len: marked.start,
-            ..base.clone()
-        },
-        TextRun {
-            len: marked.end - marked.start,
-            underline: Some(underline),
-            ..base.clone()
-        },
-        TextRun {
-            len: text.len() - marked.end,
-            ..base.clone()
-        },
-    ]
-    .into_iter()
-    .filter(|run| run.len > 0)
-    .collect()
-}
-
-/// Shape the whole text in `font`, wrapped at `wrap_width`; one entry per
-/// logical line. Callers pass the field's own face, not the window's
-/// default, so measured glyph widths match what the field draws.
-fn shape_lines(
-    text: &str,
-    text_color: u32,
-    marked: Option<Range<usize>>,
-    font: &FontConfig,
-    wrap_width: Pixels,
-    window: &Window,
-) -> Option<Vec<LineShape>> {
-    if text.is_empty() {
-        return Some(Vec::new());
-    }
-    let base = TextRun {
-        len: text.len(),
-        font: font.font(),
-        color: rgb(text_color).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let runs = match marked {
-        Some(marked) => marked_runs(text, marked, &base),
-        None => vec![base],
-    };
-    let wrapped =
-        window
-            .text_system()
-            .shape_text(text.into(), px(font.size), &runs, Some(wrap_width), None);
-    let Ok(wrapped) = wrapped else {
-        tracing::warn!("the chat composer's text failed to shape");
-        return None;
-    };
-    let mut lines = Vec::new();
-    // The runs cover the whole text; a newline splits logical lines but
-    // belongs to none of them, so byte offsets still run through it.
-    let mut base = 0usize;
-    for wrapped in wrapped {
-        let len = wrapped.len();
-        let range = base..base + len;
-        let line_text = &text[range.clone()];
-        let carets = Carets::new(line_text, &wrapped.unwrapped_layout);
-        let rows = row_table(&wrapped, len);
-        lines.push(LineShape {
-            range,
-            wrapped,
-            carets,
-            rows,
-        });
-        base += len + 1; // + the newline that split the lines
-    }
-    Some(lines)
-}
-
-/// How many visual rows the text wraps to at `wrap_width`, for sizing the
-/// canvas before its laid-out bounds come back.
-fn visual_rows(
-    text: &str,
-    font: gpui::Font,
-    font_size: f32,
-    wrap_width: Pixels,
-    window: &Window,
-) -> usize {
-    if text.is_empty() {
-        return 1;
-    }
-    let run = TextRun {
-        len: text.len(),
-        font,
-        color: rgb(0xffffff).into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    match window.text_system().shape_text(
-        text.into(),
-        px(font_size),
-        &[run],
-        Some(wrap_width),
-        None,
-    ) {
-        Ok(lines) => lines
-            .iter()
-            .map(|line| line.wrap_boundaries().len() + 1)
-            .sum(),
-        Err(_) => 1,
-    }
-}
-
-/// The whole visual rows of shaped text, and their y offsets from the top.
-fn rows_total(lines: &[LineShape]) -> usize {
-    lines.iter().map(|line| line.rows.len()).sum()
-}
-
-/// Byte range of the logical line holding `offset`.
-fn line_range(text: &str, offset: usize) -> Range<usize> {
-    let start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
-    let end = text[offset..]
-        .find('\n')
-        .map_or(text.len(), |index| offset + index);
-    start..end
-}
 
 impl MultilineInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -361,6 +128,9 @@ impl MultilineInput {
             fill: false,
             landing: None,
             waiting: None,
+            code: None,
+            code_text: String::new(),
+            laid_scroll: None,
         }
     }
 
@@ -410,7 +180,7 @@ impl MultilineInput {
                 scroll = y + line_height - visible;
             }
         }
-        let max_scroll = (rows_total(lines) as f32 * line_height - visible).max(0.);
+        let max_scroll = (f32::from(total_height(lines)) - visible).max(0.);
         px(scroll.clamp(0., max_scroll))
     }
 
@@ -582,6 +352,7 @@ impl MultilineInput {
 
     fn did_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         let changed = self.settle_names(true) || changed;
+        self.move_code();
         self.goal_x = None;
         self.reveal_caret = true;
         self.lines_stale = true;
@@ -596,6 +367,12 @@ impl MultilineInput {
         self.shown_completion()
     }
 
+    /// Whether rows set against the right edge. Source reads left to right in
+    /// every language.
+    fn is_rtl(&self) -> bool {
+        self.code.is_none() && direction::is_rtl()
+    }
+
     /// The byte offset nearest `position`, in unwrapped coordinates per
     /// row; the whole field is scanned, so a click past a row's end lands
     /// at the row's end.
@@ -605,20 +382,16 @@ impl MultilineInput {
         if lines.is_empty() {
             return Some(0);
         }
-        let line_height_f = self.font.line_height();
-        let content_y = (position.y - bounds.top() + self.scroll).max(px(0.));
-        let row = (content_y.to_f64() / f64::from(line_height_f)) as usize;
-        let mut acc = 0usize;
-        for line in lines {
-            let rows = line.rows.len();
-            if row < acc + rows {
-                let row = &line.rows[row - acc];
-                let origin = row_left(bounds, row);
-                let local_x = (position.x - origin).max(px(0.)).min(px(row.width()));
-                let byte = line.carets.index_at(local_x + px(row.start_x));
-                return Some(line.range.start + byte.clamp(row.start, row.end));
-            }
-            acc += rows;
+        let line_height = px(self.font.line_height());
+        let y = (position.y - bounds.top() + self.scroll).max(px(0.));
+        if let Some(line) = lines.iter().find(|line| y < line.bottom) {
+            // The room under a line belongs to its last row.
+            let row = ((y - line.top) / line_height) as usize;
+            let row = &line.rows[row.min(line.rows.len() - 1)];
+            let origin = row_left(bounds, row, self.is_rtl());
+            let local_x = (position.x - origin).max(px(0.)).min(px(row.width()));
+            let byte = line.carets.index_at(local_x + px(row.start_x));
+            return Some(line.range.start + byte.clamp(row.start, row.end));
         }
         lines.last().map(|line| line.range.end)
     }
@@ -626,13 +399,16 @@ impl MultilineInput {
     /// How far the caret's row may scroll: the rows past the viewport.
     fn max_scroll(&self) -> Pixels {
         let line_height = self.font.line_height();
-        let rows = self.lines.as_ref().map_or(1, |lines| rows_total(lines));
+        let text = self
+            .lines
+            .as_ref()
+            .map_or(px(line_height), |lines| total_height(lines));
         let visible = self
             .bounds
             .map_or(px(line_height * MAX_VISIBLE as f32), |bounds| {
                 bounds.size.height
             });
-        (px(rows as f32 * line_height) - visible).max(px(0.))
+        (text - visible).max(px(0.))
     }
 }
 
@@ -705,7 +481,7 @@ impl Render for MultilineInput {
             .id("multiline-input")
             .debug_selector(|| "chat-field".into())
             .role(Role::TextInput)
-            .aria_value(SharedString::from(self.edit.text.clone()))
+            .aria_value(self.spoken_text())
             .when_some(self.label.clone(), |field, label| field.aria_label(label))
             .when(!self.placeholder.is_empty(), |field| {
                 field.aria_placeholder(SharedString::from(self.placeholder.clone()))
@@ -718,6 +494,8 @@ impl Render for MultilineInput {
             .line_height(line_height)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
+            .when_some(self.code.as_ref(), |field, code| field.pl(code.gutter()))
+            .map(|field| self.code_history(field, cx))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &actions::Cut, window, cx| {
                 this.key_down(&actions::edit_key("x"), window, cx)
@@ -785,9 +563,8 @@ fn paint_field(
     cx: &mut Context<MultilineInput>,
 ) {
     let font_size = input.font.size;
-    let line_height_f = input.font.line_height();
-    let line_height = px(line_height_f);
-    let rtl = is_rtl();
+    let line_height = px(input.font.line_height());
+    let rtl = input.is_rtl();
     let focused = input.focus.is_focused(window);
 
     let shape = shape_lines(
@@ -796,6 +573,7 @@ fn paint_field(
         input.edit.marked.clone(),
         &input.font,
         bounds.size.width,
+        input.code.as_deref(),
         window,
     )
     .unwrap_or_default();
@@ -813,6 +591,8 @@ fn paint_field(
     input.scroll = input.scroll_for(&shape, bounds.size.height);
     input.reveal_caret = false;
     let scroll = input.scroll;
+    input.report_layout(&shape, window, cx);
+    input.paint_code(&shape, bounds, window, cx);
 
     // Registering with the window before painting lets the input method
     // query the bounds we computed.
@@ -869,24 +649,22 @@ fn paint_field(
                 }
             }
         } else {
-            let mut y = bounds.top() - scroll;
             for line in &shape {
                 let _ = line.wrapped.paint(
-                    point(bounds.left(), y),
+                    point(bounds.left(), bounds.top() + line.top - scroll),
                     line_height,
                     align,
                     align_width,
                     window,
                     cx,
                 );
-                y += px(line_height_f * line.rows.len() as f32);
             }
             // The ghost completion, dimmed, past the end of the text.
             if let Some(completion) = input.completion()
                 && let Some(spot) = caret_position(&shape, line_height, input.edit.text.len())
             {
                 let row = &shape[spot.line].rows[spot.row];
-                let origin = row_left(bounds, row) + px(spot.x - row.start_x);
+                let origin = row_left(bounds, row, rtl) + px(spot.x - row.start_x);
                 let top = bounds.top() + spot.y - scroll;
                 let run = TextRun {
                     len: completion.len(),
@@ -925,7 +703,7 @@ fn paint_field(
                 caret_position(&shape, line_height, input.edit.cursor).map(|spot| {
                     let row = &shape[spot.line].rows[spot.row];
                     (
-                        row_left(bounds, row) + px(spot.x - row.start_x),
+                        row_left(bounds, row, rtl) + px(spot.x - row.start_x),
                         bounds.top() + spot.y - scroll,
                     )
                 })

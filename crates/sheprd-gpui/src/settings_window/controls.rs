@@ -374,7 +374,8 @@ impl SettingsWindow {
             | Section::Skills
             | Section::Fleet
             | Section::Vault
-            | Section::CommitSigning => div(),
+            | Section::CommitSigning
+            | Section::ConfigFile => div(),
         };
         div().flex().flex_col().min_w_0().child(content)
     }

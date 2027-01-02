@@ -70,3 +70,19 @@ fn search_skips_values_and_reports_no_matches() -> anyhow::Result<()> {
     assert_eq!(empty.text(), "No matching settings.");
     Ok(())
 }
+
+#[test]
+fn a_problem_is_reported_with_its_line_and_what_was_meant() {
+    let text = "theme = \"Nord\"\n\n[terminal]\nsize = \"16\"\nfamly = \"Menlo\"\n";
+    let lines: Vec<_> = Config::problems(text)
+        .iter()
+        .map(|problem| described(problem, text))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "config-gpui.local.toml:4: needs a number, without quotes",
+            "config-gpui.local.toml:5: no setting terminal.famly; did you mean family?",
+        ]
+    );
+}

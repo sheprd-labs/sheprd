@@ -2,11 +2,17 @@
 //! effective value, or change the local overrides file. A change is checked
 //! the way loading checks the file before it is written, so a value the app
 //! would refuse never reaches the disk.
+mod check;
+mod outline;
+
 use super::Error;
 use super::{Config, DEFAULT_CONFIG, daemon_config_path, daemon_settings, files::write_config};
 use crate::Result;
 use std::path::Path;
 use toml_edit::{Item, TableLike};
+
+pub(crate) use check::{Fix, Problem, Quotes, Trouble};
+pub(crate) use outline::{Outline, Part};
 
 /// Where a setting's effective value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +116,46 @@ impl Config {
         let daemon = daemon_config_path(sheprd_client::local_var);
         let (_lock, local) = Self::prepare_files(&Self::path()?)?;
         Self::edit_key_at(&local, &daemon, key, Some(value)).map(drop)
+    }
+
+    /// The overrides as the file has them, whether or not they load.
+    pub(crate) fn overrides() -> Result<String> {
+        Self::overrides_text(&Self::path()?).map(|(text, _)| text)
+    }
+
+    /// Makes `text` the whole local overrides file. It must load, and the
+    /// file must still be `over`, so that a change made elsewhere since it was
+    /// read is not lost.
+    pub(crate) fn replace_overrides(text: &str, over: &str) -> Result<()> {
+        let daemon = daemon_config_path(sheprd_client::local_var);
+        let (_lock, local) = Self::prepare_files(&Self::path()?)?;
+        Self::replace_overrides_at(&local, &daemon, text, over)
+    }
+
+    pub(super) fn replace_overrides_at(
+        local: &Path,
+        daemon: &Path,
+        text: &str,
+        over: &str,
+    ) -> Result<()> {
+        let base = daemon_settings(daemon);
+        Self::parse_over(text, &base)?;
+        Self::parse_layers([DEFAULT_CONFIG, text], &base)?;
+        let now = std::fs::read_to_string(local)
+            .map_err(|error| crate::Error::from(error).at_path(local))?;
+        if now != over {
+            return Err(Error::ChangedElsewhere.into());
+        }
+        write_config(local, text)
+    }
+
+    /// `text` without `key`, which then has its default; `None` when it does
+    /// not set it, or cannot be read. A name with a dot is in quotes in `key`.
+    pub(crate) fn text_without(text: &str, key: &str) -> Option<String> {
+        let mut document = text.parse::<toml_edit::DocumentMut>().ok()?;
+        let names = toml_edit::Key::parse(key).ok()?;
+        let parts: Vec<&str> = names.iter().map(|name| name.get()).collect();
+        remove(document.as_table_mut(), &parts).then(|| document.to_string())
     }
 
     /// Removes `key` from the local overrides file; false when it was not set.

@@ -468,6 +468,8 @@ impl SettingsWindow {
             fl!("settings-loading")
         } else if let Some(status) = &self.status {
             status.clone()
+        } else if pending.is_empty() && self.config_file.unsaved() {
+            fl!("config-file-unsaved")
         } else if let Some(text) = self.host_footer().filter(|_| pending.is_empty()) {
             text
         } else if pending.is_empty() {
@@ -698,6 +700,7 @@ impl SettingsWindow {
         } else {
             self.close_commit_signing();
         }
+        self.config_file_shown(cx);
         self.body_scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);
         if section == Section::Integrations {

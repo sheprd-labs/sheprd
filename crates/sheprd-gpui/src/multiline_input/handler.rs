@@ -198,7 +198,7 @@ impl EntityInputHandler for MultilineInput {
         // scroll behind until the next paint; the empty caret belongs at
         // the field's top, not above it by that stale scroll.
         if self.text().is_empty() {
-            let x = match crate::direction::is_rtl() {
+            let x = match self.is_rtl() {
                 false => bounds.left(),
                 true => (bounds.right() - px(1.)).max(bounds.left()),
             };
@@ -220,6 +220,7 @@ impl EntityInputHandler for MultilineInput {
                 self.edit.marked.clone(),
                 &self.font,
                 bounds.size.width,
+                self.code.as_deref(),
                 window,
             )?);
             self.lines_stale = false;
@@ -233,7 +234,7 @@ impl EntityInputHandler for MultilineInput {
         let abs_x = |spot: CaretSpot| {
             let line = &lines[spot.line];
             let row = &line.rows[spot.row];
-            row_left(bounds, row) + px(spot.x - row.start_x)
+            row_left(bounds, row, self.is_rtl()) + px(spot.x - row.start_x)
         };
         // A row away from the caret may be scrolled out of the field: keep a
         // whole row on it, for the candidate window to open beside.

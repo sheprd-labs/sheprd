@@ -211,15 +211,15 @@ impl MultilineInput {
         window: &mut Window,
     ) {
         let line_height = self.font.line_height();
-        let mut y = bounds.top() - self.scroll;
         for line in shape {
+            let y = bounds.top() + line.top - self.scroll;
             if range.end > line.range.start && range.start < line.range.end {
                 let start = range.start.max(line.range.start) - line.range.start;
                 let end = range.end.min(line.range.end) - line.range.start;
                 let spans = line.carets.spans(start..end);
                 for (k, row) in line.rows.iter().enumerate() {
                     let top = y + px(line_height * k as f32);
-                    let origin = row_left(bounds, row);
+                    let origin = row_left(bounds, row, self.is_rtl());
                     for span in &spans {
                         let s = f32::from(span.start).max(row.start_x).min(row.end_x);
                         let e = f32::from(span.end).min(row.end_x).max(row.start_x);
@@ -235,7 +235,6 @@ impl MultilineInput {
                     }
                 }
             }
-            y += px(line_height * line.rows.len() as f32);
         }
     }
 
@@ -257,11 +256,11 @@ impl MultilineInput {
             Some(spot) => {
                 let row = &shape[spot.line].rows[spot.row];
                 (
-                    row_left(bounds, row) + px(spot.x - row.start_x),
+                    row_left(bounds, row, self.is_rtl()) + px(spot.x - row.start_x),
                     bounds.top() + spot.y - self.scroll,
                 )
             }
-            None if super::is_rtl() => (bounds.right() - LANDING_WIDTH, bounds.top()),
+            None if self.is_rtl() => (bounds.right() - LANDING_WIDTH, bounds.top()),
             None => (bounds.left(), bounds.top()),
         };
         window.paint_quad(fill(

@@ -828,4 +828,5 @@ fn switching_tabs_keeps_the_search_and_filter(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+mod config_file;
 mod protections;

@@ -52,6 +52,8 @@ Each row is tagged with the app that reads it. **Sheprd** rows are saved in `con
 
 A few settings are yours alone to grant. The `[teleport]` keys, which let agents [move worktrees by themselves](teleport.md#automatic-moves), change only here or in the file: `sheprd config set` and `unset` refuse them.
 
+To edit the file as text without leaving Sheprd, open **Settings > Configuration > Config file**. It is checked as you type: each problem is shown under its line, with a **Fix** button when the answer is clear, such as a misspelled setting. Errors keep the file from being saved; warnings do not. Passwords and tokens stay covered until you choose to show them. If another app changes the file meanwhile, Sheprd asks which version to keep.
+
 ### Editing another computer
 
 In Settings, select the computer you want to change. When you save Sheprd preferences over SSH or WSL, the host checks that the file still matches the version you opened. The save uses the same lock as local windows and [paired phones](remote-control.md#edit-computer-settings-from-mobile). If another device saved first, review the updated settings and make your change again.

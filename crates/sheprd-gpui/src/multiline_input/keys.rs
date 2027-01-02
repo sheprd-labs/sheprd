@@ -4,7 +4,7 @@
 
 use gpui::{ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Window, px};
 
-use super::{MultilineInput, caret_position, is_rtl, line_range, rows_total};
+use super::{MultilineInput, caret_position, line_range, rows_total};
 use crate::{actions, words};
 
 impl MultilineInput {
@@ -54,7 +54,7 @@ impl MultilineInput {
             Some(goal) => goal,
             None => {
                 let row = &lines[spot.line].rows[spot.row];
-                let origin = if is_rtl() {
+                let origin = if self.is_rtl() {
                     f32::from(bounds.size.width) - row.width()
                 } else {
                     0.
@@ -66,7 +66,7 @@ impl MultilineInput {
         };
         let line = &lines[line_index];
         let row = &line.rows[row_index];
-        let origin = if is_rtl() {
+        let origin = if self.is_rtl() {
             f32::from(bounds.size.width) - row.width()
         } else {
             0.
@@ -175,6 +175,13 @@ impl MultilineInput {
                 cx.stop_propagation();
                 window.prevent_default();
             }
+            return;
+        }
+        // Source has no prompt to send: Enter is a new line.
+        if self.code.is_some() && key == "enter" {
+            self.paste("\n", cx);
+            cx.stop_propagation();
+            window.prevent_default();
             return;
         }
         // The window handles Enter and Escape.

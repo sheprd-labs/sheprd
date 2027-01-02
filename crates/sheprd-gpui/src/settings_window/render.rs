@@ -41,6 +41,7 @@ impl Render for SettingsWindow {
                 Section::Fleet => self.render_fleet(cx),
                 Section::Vault => self.render_vault(cx),
                 Section::CommitSigning => self.render_commit_signing(cx),
+                Section::ConfigFile => self.render_config_file(window, cx),
                 #[cfg(feature = "cloud")]
                 Section::CloudDevices => self.render_cloud_devices(cx),
                 _ => self.render_controls(window, cx),
@@ -49,7 +50,9 @@ impl Render for SettingsWindow {
         let body_toolbar = self.body_toolbar(cx);
         // An item's page has the item's own card on top instead.
         let skills = !searching && self.section == Section::Skills;
-        let hero = (!skills && !searching && self.open_item().is_none()).then(|| {
+        // These fill the page, with headings and room of their own.
+        let fills = skills || (!searching && self.section == Section::ConfigFile);
+        let hero = (!fills && !searching && self.open_item().is_none()).then(|| {
             let title = if self.section.is_pane_root() {
                 self.section.pane().label()
             } else {
@@ -153,8 +156,8 @@ impl Render for SettingsWindow {
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.body_scroll)
-                                    .when(skills, |body| body.flex().flex_col())
-                                    .when(!skills, |body| body.px(px(24.)).py(px(18.)))
+                                    .when(fills, |body| body.flex().flex_col())
+                                    .when(!fills, |body| body.px(px(24.)).py(px(18.)))
                                     .children(hero)
                                     .child(content),
                                 cx,

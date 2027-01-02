@@ -171,6 +171,7 @@ impl Section {
                 | Self::Sound
                 | Self::Labs
                 | Self::Configuration
+                | Self::ConfigFile
         )
     }
 }
@@ -363,6 +364,7 @@ impl SettingsWindow {
             }
         }
         self.sync_appearance(cx);
+        self.refresh_config_file(cx);
         cx.notify();
     }
 
@@ -452,6 +454,7 @@ impl SettingsWindow {
                 if again {
                     return self.push_to_host(cx);
                 }
+                self.config_file_sent(true, cx);
             }
             Err(error) => {
                 // The person sees why before the window goes.
@@ -476,6 +479,7 @@ impl SettingsWindow {
                     ),
                 };
                 self.error = Some(failure.clone());
+                self.config_file_sent(false, cx);
                 if let Some(host) = &mut self.host {
                     host.failure = Some(failure);
                 }

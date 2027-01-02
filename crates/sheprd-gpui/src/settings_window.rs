@@ -143,6 +143,7 @@ struct SettingsWindow {
     px0: controls::px0::Px0Settings,
     chat_env: controls::chat_env::ChatEnvSettings,
     chat_agents: pages::chat::ChatAgentsState,
+    config_file: pages::config_file::ConfigFile,
     models: pages::models::Page,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     machines: pages::machines::MachinesPage,
@@ -348,6 +349,7 @@ impl SettingsWindow {
             px0: Default::default(),
             chat_env: Default::default(),
             chat_agents: Default::default(),
+            config_file: Default::default(),
             models: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             machines: Default::default(),

@@ -494,7 +494,7 @@ chat watch notifications and writes stay outside this cache.
 | `config set scrollbar_grab_width 24` | Set the hover and drag area for vertical scrollbars in chat, orchestrator, review and Settings (8–48 logical pixels, at least the expanded thumb plus 2). Use `config unset scrollbar_grab_width` to restore the default of 16 |
 | `config set sidebar.show_agent_tab_names true` | Show tab names beside agents in Spaces when `agents_placement` is `nested` |
 | `config set chat.long_turn_alert_minutes 30` | Minutes a running agent turn may take before the chat timer and sidebar alert in red (0–10080; default 20, `0` disables). Use `config unset chat.long_turn_alert_minutes` to restore the default |
-| `config check` | Report invalid settings, exit 1 if any |
+| `config check` | Report every invalid or unknown setting with its line, exit 1 if any |
 | `config get\|set\|unset link_handlers [ARRAY]` | Read or configure explicit [Herdr 2 link-handler adapters](link-handlers.md); execution still requires a terminal link click |
 | `config get\|set\|unset link_plugins [ARRAY]` | Opt in to installed plugin directories on exact hosts; read only link actions with manifest platform filtering, never startup/build/event hooks |
 | `config reload` | Reread Herdr's config and this app's |

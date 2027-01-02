@@ -589,6 +589,12 @@ pub(super) const TOOLS: &[Entry] = &[
         "settings-vault-methods-description",
     ),
     entry(
+        Section::ConfigFile,
+        "config-file-editor",
+        "config-file-section",
+        "config-file-search",
+    ),
+    entry(
         Section::Configuration,
         "config-local",
         "settings-config-local",

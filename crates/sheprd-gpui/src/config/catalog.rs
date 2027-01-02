@@ -20,6 +20,13 @@ impl Config {
         Self::catalog_at(&Self::path()?)
     }
 
+    /// What each setting does, by dotted key, whatever the files set.
+    pub(crate) fn described() -> &'static BTreeMap<String, String> {
+        static DESCRIBED: std::sync::LazyLock<BTreeMap<String, String>> =
+            std::sync::LazyLock::new(|| descriptions(&Value::Table(Default::default())));
+        &DESCRIBED
+    }
+
     pub(super) fn catalog_at(path: &Path) -> Result<Vec<Setting>> {
         let files = Effective::read(path)?;
         let mut docs = descriptions(&files.merged);
@@ -45,12 +52,16 @@ impl Config {
 
 // Never put a credential in either output format, including one inside an
 // array of tables. The code server URL can carry its token in the query.
-fn sensitive(key: &str, value: &Value) -> bool {
+pub(crate) fn secret_key(key: &str) -> bool {
     let name = key.rsplit('.').next().unwrap_or(key);
-    if matches!(key, "chat.env" | "code.url")
+    matches!(key, "chat.env" | "code.url")
+        || key.starts_with("chat.env.")
         || matches!(name, "session" | "webid")
-        || (!value.is_bool() && sheprd_traces::redact::secret_name(name))
-    {
+        || sheprd_traces::redact::secret_name(name)
+}
+
+fn sensitive(key: &str, value: &Value) -> bool {
+    if !value.is_bool() && secret_key(key) {
         return true;
     }
     match value {

@@ -57,6 +57,7 @@ error-config-theme-on-host = this theme is a file on the host, which Settings do
 # $limit is the most devices the table may list.
 error-config-too-many-devices = [devices] must list at most { $limit } devices
 error-config-too-many-font-fallbacks = { $table }.fallback must list at most 8 families
+error-config-changed-elsewhere = the settings file changed since it was opened
 # $keys lists the config keys, separated by commas.
 error-config-unknown-keys = Sheprd has no setting { $keys }; config-gpui.toml lists every setting
 # $name is the layout's name as the config wrote it, quoted.
