@@ -32,6 +32,7 @@ host-setup-have = Installed
 # The item names in a host's list.
 host-setup-item-core = herdr-core
 host-setup-item-chats = Chats (sheprd-acp)
+host-setup-item-skills = Sheprd skills for agents
 
 # How an item would install, beside it.
 host-setup-method-signed-suite = Signed Sheprd release
@@ -106,4 +107,5 @@ host-setup-suite-install = Verifying and installing Sheprd…
 host-setup-suggest = Install Sheprd and its tools on { $host }
 host-setup-banner = Sheprd is missing on { $hosts }. Install the app and its tools, including sheprd-acp for chats?
 host-setup-suite-chats = Installing sheprd-acp for chats…
+host-setup-suite-skills = Installing Sheprd skills for agents…
 host-setup-suite-core = Installing herdr-core for terminals…

@@ -1,6 +1,9 @@
 //! Settings > Agents & chat > Skills. The local catalog is the source.
 //! Scanning is read-only. A reviewed change pins both digests and the SSH target.
+//! Sheprd's own skills are listed on every computer, installed or not: their
+//! text names each computer's commands, so they are installed, never copied.
 use crate::{
+    agent_skill::{AgentSkill, Choice, NAMES as SHEPRD_SKILLS},
     config::{FontConfig, Theme},
     i18n::fl,
     search_input::SearchInput,
@@ -16,7 +19,7 @@ use std::{
     },
     time::Duration,
 };
-use sync::{Change, Inventory};
+use sync::{Change, Inventory, Source};
 
 mod render;
 mod sync;
@@ -123,6 +126,7 @@ impl Page {
         if let Ok(inv) = &result {
             self.names.extend(inv.skills.keys().cloned());
         }
+        self.names.extend(SHEPRD_SKILLS.map(String::from));
         self.hosts.get_mut(index)?.scan = Some(result);
         if !self.names.contains(&self.skill) {
             self.skill = self.names.first().cloned().unwrap_or_default();
@@ -141,20 +145,14 @@ impl Page {
     fn summarize(&mut self) {
         let mut counts = BTreeMap::<String, Counts>::new();
         let mut host_issues = Vec::with_capacity(self.hosts.len());
-        let local = self.hosts.first().and_then(Computer::inventory);
         for (index, host) in self.hosts.iter().enumerate() {
             let mut issues = 0;
-            let here = local.into_iter().flat_map(|i| i.skills.keys());
-            let there = host
-                .inventory()
-                .into_iter()
-                .flat_map(|i| i.skills.keys())
-                .filter(|name| !local.is_some_and(|i| i.skills.contains_key(*name)));
-            for name in here.chain(there) {
+            for name in self.names.iter().filter(|name| self.relevant(index, name)) {
                 let count = counts.entry(name.clone()).or_default();
                 if host
                     .inventory()
-                    .is_some_and(|i| i.skills.contains_key(name))
+                    .and_then(|i| i.skills.get(name))
+                    .is_some_and(|skill| !skill.partial)
                 {
                     count.installed += 1;
                 }
@@ -178,6 +176,16 @@ impl Page {
         };
         let here = origin.skills.get(name);
         let there = destination.skills.get(name);
+        if self.is_sheprds(name) {
+            return match there {
+                None => Status::Missing,
+                // An agent there that reads its own directory lacks it.
+                Some(copy) if copy.partial => Status::Missing,
+                Some(copy) if copy.managed => Status::Ready,
+                // The person's own, or a folder that cannot be read.
+                Some(_) => Status::Blocked,
+            };
+        }
         if here.is_some_and(|s| s.digest.is_none()) || there.is_some_and(|s| s.digest.is_none()) {
             return Status::Blocked;
         }
@@ -196,6 +204,18 @@ impl Page {
         Status::Ready
     }
 
+    /// Whether `name` is a skill Sheprd installs itself. One the person
+    /// wrote on this computer under that name is theirs to copy.
+    fn is_sheprds(&self, name: &str) -> bool {
+        SHEPRD_SKILLS.contains(&name)
+            && self
+                .hosts
+                .first()
+                .and_then(Computer::inventory)
+                .and_then(|inv| inv.skills.get(name))
+                .is_none_or(|skill| skill.managed)
+    }
+
     fn change(&self, pair: &Pair) -> Option<Change> {
         let status = self.status(pair.host, &pair.name);
         let selected = match status {
@@ -207,25 +227,33 @@ impl Page {
             | Status::RemoteOnly
             | Status::Blocked => return None,
         };
-        let target = self.hosts.get(pair.host)?.target.clone()?;
+        let host = self.hosts.get(pair.host)?;
+        let source = if self.is_sheprds(&pair.name) {
+            Source::Sheprd
+        } else {
+            // Copies go out from this computer, never onto it.
+            host.target.as_ref()?;
+            Source::Copy {
+                digest: self
+                    .hosts
+                    .first()?
+                    .inventory()?
+                    .skills
+                    .get(&pair.name)?
+                    .digest
+                    .clone()?,
+                before: host
+                    .inventory()?
+                    .skills
+                    .get(&pair.name)
+                    .and_then(|s| s.digest.clone()),
+            }
+        };
         Some(Change {
-            target,
+            target: host.target.clone(),
+            label: host.target.clone().unwrap_or_else(|| host.label.clone()),
             name: pair.name.clone(),
-            digest: self
-                .hosts
-                .first()?
-                .inventory()?
-                .skills
-                .get(&pair.name)?
-                .digest
-                .clone()?,
-            before: self
-                .hosts
-                .get(pair.host)?
-                .inventory()?
-                .skills
-                .get(&pair.name)
-                .and_then(|s| s.digest.clone()),
+            source,
             selected,
         })
     }
@@ -256,6 +284,9 @@ impl Page {
 
     // A skill found only on another host is informational, never a proposed deletion.
     fn relevant(&self, host: usize, name: &str) -> bool {
+        if self.is_sheprds(name) {
+            return true;
+        }
         [0, host].into_iter().any(|index| {
             self.hosts
                 .get(index)
@@ -309,7 +340,11 @@ fn available_target<'a>(
 }
 
 impl SettingsWindow {
-    fn skill_target_enabled(&self, target: &str, cx: &App) -> bool {
+    /// Whether a change may still go to `target`; this computer always may.
+    fn skill_target_enabled(&self, target: Option<&str>, cx: &App) -> bool {
+        let Some(target) = target else {
+            return true;
+        };
         self.source.upgrade().is_some_and(|source| {
             let source = source.read(cx);
             source
@@ -424,9 +459,7 @@ impl SettingsWindow {
             return;
         };
         let target = host.target.clone();
-        let enabled = target
-            .as_deref()
-            .is_none_or(|t| self.skill_target_enabled(t, cx));
+        let enabled = self.skill_target_enabled(target.as_deref(), cx);
         let cancelled = self.start_skill_job(index, cx);
         let scan = cx.background_executor().spawn(async move {
             if !enabled {
@@ -464,12 +497,13 @@ impl SettingsWindow {
         cx.spawn(async move |this, cx| {
             for (index, change) in changes.into_iter().enumerate() {
                 let Ok(job) = this.update(cx, |view, cx| {
-                    view.skill_target_enabled(&change.target, cx)
+                    view.skill_target_enabled(change.target.as_deref(), cx)
                         .then(|| view.start_skill_job(index, cx))
                 }) else {
                     return;
                 };
-                let label = format!("{} · {}", change.target, change.name);
+                let label = format!("{} · {}", change.label, change.name);
+                let sheprd = change.source == Source::Sheprd;
                 let result = if let Some(cancelled) = job {
                     let (change, prepared, cancelled) = executor
                         .spawn(async move {
@@ -481,7 +515,7 @@ impl SettingsWindow {
                         Err(error) => Err(error),
                         Ok(files) => {
                             let Ok(enabled) = this.update(cx, |view, cx| {
-                                view.skill_target_enabled(&change.target, cx)
+                                view.skill_target_enabled(change.target.as_deref(), cx)
                             }) else {
                                 return;
                             };
@@ -508,6 +542,10 @@ impl SettingsWindow {
                             ));
                         } else {
                             page.applied += 1;
+                            // Else an earlier removal would take it off again.
+                            if sheprd && AgentSkill::choice(cx) != Some(Choice::Installed) {
+                                AgentSkill::choose(Choice::Installed, cx);
+                            }
                         }
                         page.progress = Some((index + 1, count));
                         cx.notify();

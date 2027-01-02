@@ -390,16 +390,28 @@ fn managed_skill_at_either_end_is_protected() {
         std::str::from_utf8(MANAGED_MARKER).unwrap()
     );
     fs::write(src.join("SKILL.md"), &marker).unwrap();
-    assert!(scan(&fx.local, true).unwrap().skills[name].digest.is_none());
+    let entry = scan(&fx.local, true).unwrap().skills[name].clone();
+    assert!(entry.digest.is_none() && entry.managed && !entry.partial);
+    // An agent that reads its own directory lacks it there.
+    for (sign, root) in [
+        (".claude", ".claude"),
+        (".gemini/antigravity-cli", ".gemini/config"),
+    ] {
+        fs::create_dir_all(fx.local.join(sign)).unwrap();
+        assert!(scan(&fx.local, true).unwrap().skills[name].partial);
+        let copy = fx.local.join(root).join("skills").join(name);
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("SKILL.md"), &marker).unwrap();
+        assert!(!scan(&fx.local, true).unwrap().skills[name].partial);
+    }
     assert!(matches!(
         read(&fx.local, name, &"a".repeat(64)),
         Err(Error::ManagedSkill)
     ));
     fs::write(src.join("SKILL.md"), "user owned").unwrap();
-    let digest = scan(&fx.local, true).unwrap().skills[name]
-        .digest
-        .clone()
-        .unwrap();
+    let entry = scan(&fx.local, true).unwrap().skills[name].clone();
+    assert!(!entry.managed);
+    let digest = entry.digest.unwrap();
     let files = read(&fx.local, name, &digest).unwrap();
     let mut plan = SkillsInstall {
         name: name.into(),

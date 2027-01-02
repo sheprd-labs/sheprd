@@ -46,16 +46,20 @@ impl Localize for Failed {
     }
 }
 
-/// Runs the survey script on `host`.
+/// Runs the survey script on `host`. Without `skills`, Sheprd's agent skills
+/// stay off hosts, so they are not offered.
 pub(crate) fn survey(
     host: &Host,
     repos: Option<&[Repo]>,
+    skills: bool,
     cancelled: &AtomicBool,
 ) -> Result<survey::Survey, sheprd_client::Error> {
     let script = repos.map_or_else(survey::base_script, survey::script);
     let report = host.capture_within(&script, SURVEY_IDLE, cancelled)?;
     let report = &report[..report.len().min(survey::MAX_REPORT)];
-    Ok(survey::parse(&String::from_utf8_lossy(report)))
+    let mut survey = survey::parse(&String::from_utf8_lossy(report));
+    survey.skills_allowed = skills;
+    Ok(survey)
 }
 
 /// Puts `item` on the host with `method`.
@@ -77,6 +81,10 @@ pub(crate) fn install(
             .map_err(Failed::Core),
         (Item::Chats, _) => {
             crate::remote::links::install::ensure_chats(host, cancelled).map_err(Failed::Chats)
+        }
+        (Item::Skills, _) => {
+            crate::remote_browser::install_skills(host, &crate::agent_skill::NAMES, cancelled)
+                .map_err(Failed::Script)
         }
         (Item::Agent(agent), method) => {
             let script = recipe::install_script(agent, method).ok_or(Failed::Unsupported)?;

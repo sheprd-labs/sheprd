@@ -28,7 +28,7 @@ window-notices-skill-installed-places =
 # Одноразовое предложение установить навыки агента.
 window-notices-skill-offer-title = Разрешить агентам показывать вам страницы?
 window-notices-skill-offer-body = Агенты в ваших панелях могут открывать здесь страницы и HTML-черновики во вкладках браузера, читать заметки, которые вы на них закрепляете, писать автоматизации для вашего подтверждения и создавать моды, расширяющие это приложение. Навыки объясняют им, как это делать.
-window-notices-skill-offer-detail = Установка записывает herdr-gpui-browser/SKILL.md, herdr-automations/SKILL.md, herdr-mods/SKILL.md и sheprd-review-services/SKILL.md (с его references и примером сервера) в ~/.claude/skills и ~/.agents/skills, если они существуют, и поддерживает их в актуальном состоянии. Навык с любым из этих имён, который вы написали сами, не трогается. Удалить их можно в любой момент в Настройках.
+window-notices-skill-offer-detail = Установка записывает herdr-gpui-browser/SKILL.md, herdr-automations/SKILL.md, herdr-mods/SKILL.md и sheprd-review-services/SKILL.md (с его references и примером сервера) в ~/.agents/skills, а также в ~/.claude/skills и ~/.gemini/config/skills, если эти агенты здесь есть, и поддерживает их в актуальном состоянии. Навык с любым из этих имён, который вы написали сами, не трогается. Удалить их можно в любой момент в Настройках.
 window-notices-skill-offer-install = Установить
 window-notices-skill-offer-decline = Не сейчас
 # Одноразовое предложение переименовать Herdr.app в Sheprd.app, как новая

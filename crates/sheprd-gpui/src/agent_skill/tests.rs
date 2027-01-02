@@ -116,7 +116,7 @@ fn both_skills_install_and_go_together() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join(".claude")).unwrap();
     let placed = install(home.path(), SKILL).unwrap();
-    assert_eq!(placed.len(), 1);
+    assert_eq!(placed.len(), 2);
     let automations = file(&home.path().join(".claude"), AUTOMATIONS_NAME);
     assert!(managed(&std::fs::read_to_string(&automations).unwrap()));
     let mods = file(&home.path().join(".claude"), MODS_NAME);
@@ -193,14 +193,42 @@ fn the_skill_teaches_background_previews_the_kit_and_page_results() {
 }
 
 #[test]
-fn installing_keeps_to_existing_agent_directories_and_the_users_own_files() {
+fn every_agent_finds_the_skills_whichever_directories_exist() {
     let home = tempfile::tempdir().unwrap();
-    assert!(matches!(
-        install(home.path(), SKILL),
-        Err(crate::Error::SkillInstall { .. })
-    ));
     assert!(!agents_present(home.path()));
-    std::fs::create_dir(home.path().join(".agents")).unwrap();
+    // The shared directory is made; the others only when their agent is here.
+    let shared = file(&home.path().join(SHARED), NAME);
+    assert_eq!(
+        install(home.path(), SKILL).unwrap(),
+        std::slice::from_ref(&shared)
+    );
+    assert!(!home.path().join(".claude").exists());
+    // Gemini CLI alone reads the shared one.
+    std::fs::create_dir(home.path().join(".gemini")).unwrap();
+    assert_eq!(
+        install(home.path(), SKILL).unwrap(),
+        std::slice::from_ref(&shared)
+    );
+    std::fs::create_dir(home.path().join(".gemini/antigravity-cli")).unwrap();
+    let antigravity = file(&home.path().join(ANTIGRAVITY), NAME);
+    assert_eq!(
+        install(home.path(), SKILL).unwrap(),
+        [shared, antigravity.clone()]
+    );
+    remove(home.path()).unwrap();
+    assert!(!antigravity.exists());
+
+    let stopped = AtomicBool::new(true);
+    assert!(install_one(home.path(), MODS_NAME, &stopped).is_err());
+    assert!(!file(&home.path().join(SHARED), MODS_NAME).exists());
+    install_one(home.path(), MODS_NAME, &AtomicBool::new(false)).unwrap();
+    assert!(file(&home.path().join(SHARED), MODS_NAME).exists());
+    assert!(!antigravity.exists());
+}
+
+#[test]
+fn installing_keeps_the_users_own_files() {
+    let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".claude")).unwrap();
     // A skill of the same name the user wrote is theirs.
     let own = file(&home.path().join(".claude"), NAME);

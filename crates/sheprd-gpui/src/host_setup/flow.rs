@@ -133,9 +133,10 @@ impl HostSetupWindow {
         let host = &mut run.hosts[index];
         host.read = Read::Reading;
         let script_host = host.host.clone();
+        let skills = crate::agent_skill::AgentSkill::on_hosts(cx);
         let work = cx.background_executor().spawn(async move {
             let repos = mirror.as_ref().map(|wanted| wanted.repos.as_slice());
-            install::survey(&script_host, repos, &cancelled)
+            install::survey(&script_host, repos, skills, &cancelled)
         });
         run.tasks.push(cx.spawn(async move |this, cx| {
             let read = work.await;

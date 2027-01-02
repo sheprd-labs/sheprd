@@ -70,9 +70,10 @@ impl SheprdWindow {
         };
         let (tx, rx) = async_channel::bounded(1);
         let destination = target.clone();
+        let skills = crate::agent_skill::AgentSkill::on_hosts(cx);
         let work = cx
             .background_executor()
-            .spawn(async move { suite::on_add(&destination, &flag, &tx) });
+            .spawn(async move { suite::on_add(&destination, skills, &flag, &tx) });
         form.task = Some(cx.spawn(async move |this, cx| {
             while let Ok(next) = rx.recv().await {
                 let _ = this.update(cx, |this, cx| {

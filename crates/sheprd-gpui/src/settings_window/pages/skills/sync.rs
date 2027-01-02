@@ -4,7 +4,7 @@
 //! folder's bytes travel.
 
 use sheprd_client::{
-    RemoteHost, SshLane,
+    ConnectTarget, RemoteHost, SshLane,
     link::{
         self, LinkExt as _, ShellLink,
         ops::{SkillsInstall, SkillsScan},
@@ -42,6 +42,10 @@ pub(super) enum Error {
     Local(#[from] skills::Error),
     #[error("Previous local skill read is still pending")]
     LocalBusy,
+    #[error(transparent)]
+    Sheprd(#[from] crate::Error),
+    #[error(transparent)]
+    Target(#[from] crate::teleport::Error),
     #[error("SSH target is no longer available")]
     Unavailable,
     // keep-sorted end
@@ -49,11 +53,24 @@ pub(super) enum Error {
 
 #[derive(Clone)]
 pub(super) struct Change {
-    pub target: String,
+    /// The SSH target; `None` is this computer.
+    pub target: Option<String>,
+    pub label: String,
     pub name: String,
-    pub digest: String,
-    pub before: Option<String>,
+    pub source: Source,
     pub selected: bool,
+}
+
+/// Where a change's files come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    /// This computer's folder, over the copy reviewed there.
+    Copy {
+        digest: String,
+        before: Option<String>,
+    },
+    /// Sheprd itself.
+    Sheprd,
 }
 
 pub(super) type Files = BTreeMap<String, SkillFile>;
@@ -156,8 +173,11 @@ pub(super) fn scan(target: Option<&str>, cancelled: Arc<AtomicBool>) -> Result<I
 }
 
 pub(super) fn prepare(change: &Change, cancelled: Arc<AtomicBool>) -> Result<Files, Error> {
+    let Source::Copy { digest, .. } = &change.source else {
+        return Ok(Files::new());
+    };
     let name = change.name.clone();
-    let digest = change.digest.clone();
+    let digest = digest.clone();
     run_local_cancellable(cancelled, move |flag| {
         skills::read_home_cancellable(&name, &digest, &flag)
     })
@@ -168,11 +188,31 @@ pub(super) fn install(
     files: Files,
     cancelled: Arc<AtomicBool>,
 ) -> Result<(), Error> {
-    remote_link(&change.target, cancelled).call(&SkillsInstall {
-        name: change.name.clone(),
-        digest: change.digest.clone(),
-        before: change.before.clone(),
-        files,
-    })?;
+    let Some(target) = &change.target else {
+        let home = crate::config::home()?;
+        let name = change.name.clone();
+        run_local_cancellable(cancelled, move |flag| {
+            Ok(crate::agent_skill::install_one(&home, &name, &flag))
+        })??;
+        return Ok(());
+    };
+    match &change.source {
+        Source::Copy { digest, before } => {
+            remote_link(target, cancelled).call(&SkillsInstall {
+                name: change.name.clone(),
+                digest: digest.clone(),
+                before: before.clone(),
+                files,
+            })?;
+        }
+        Source::Sheprd => {
+            let host = crate::teleport::Host::new(&ConnectTarget::Ssh {
+                target: target.clone(),
+                session: String::new(),
+            })?;
+            crate::remote_browser::install_skills(&host, &[change.name.as_str()], &cancelled)
+                .map_err(crate::Error::RemoteAgentTools)?;
+        }
+    }
     Ok(())
 }

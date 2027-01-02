@@ -19,6 +19,7 @@
 mod core;
 mod feedback;
 mod install;
+pub(crate) use install::install_skills;
 pub(crate) mod presence;
 mod window;
 

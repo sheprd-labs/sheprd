@@ -25,6 +25,7 @@ pub(crate) enum Status {
     Checking,
     Core,
     Chats,
+    Skills,
     Download(u64),
     Transfer(u64),
     Installing,
@@ -35,6 +36,7 @@ impl Status {
         match self {
             Self::Core => fl!("host-setup-suite-core"),
             Self::Chats => fl!("host-setup-suite-chats"),
+            Self::Skills => fl!("host-setup-suite-skills"),
             Self::Checking => fl!("host-setup-suite-checking"),
             Self::Download(percent) => fl!("host-setup-suite-download", percent = percent),
             Self::Transfer(percent) => fl!("host-setup-suite-transfer", percent = percent),
@@ -161,18 +163,24 @@ impl crate::i18n::Localize for AddFailure {
 }
 
 /// The SSH form approves the suite only. An existing desktop may still
-/// lack a compatible chat helper or terminal server.
+/// lack a compatible chat helper or terminal server. `skills` also puts
+/// Sheprd's agent skills there.
 pub(crate) fn on_add(
     target: &sheprd_client::ConnectTarget,
+    skills: bool,
     cancel: &AtomicBool,
     tx: &Reporter,
 ) -> Result<(), AddFailure> {
     let suite_failed = |error| AddFailure(vec![(Item::Suite, error)]);
     let host = Host::new(target).map_err(|err| suite_failed(Failed::Suite(Error::Host(err))))?;
-    let survey =
-        install::survey(&host, None, cancel).map_err(|err| suite_failed(Failed::Script(err)))?;
+    let mut survey = install::survey(&host, None, skills, cancel)
+        .map_err(|err| suite_failed(Failed::Script(err)))?;
     if survey.missing_suite {
-        return install(&host, cancel, tx).map_err(|err| suite_failed(Failed::Suite(err)));
+        install(&host, cancel, tx).map_err(|err| suite_failed(Failed::Suite(err)))?;
+        // The suite brings its own terminal server and chat helper.
+        survey.missing_suite = false;
+        survey.core = true;
+        survey.chats = true;
     }
     install_tools(&survey, cancel, tx, |item, method| {
         install::install(target, &host, item, method, &[], cancel, tx)
@@ -193,6 +201,7 @@ fn install_tools(
         let status = match item {
             Item::Chats => Status::Chats,
             Item::Core => Status::Core,
+            Item::Skills => Status::Skills,
             _ => continue,
         };
         let result = match cell {
