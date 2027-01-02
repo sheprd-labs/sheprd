@@ -181,7 +181,7 @@ fn rollback_of_partial_population_checks_the_private_index() -> anyhow::Result<(
         "-b",
         "partial",
         "--",
-        path.to_str().ok_or(Error::Repository)?,
+        &worktree_argument(&path)?,
         &base,
     ])?;
     let scratch = tempfile::tempdir()?;
