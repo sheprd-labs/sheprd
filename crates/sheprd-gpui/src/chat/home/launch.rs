@@ -910,13 +910,18 @@ impl Job {
 #[allow(clippy::unwrap_used)]
 impl SheprdWindow {
     /// The first screen's own start, in the chat `endpoint` names.
-    pub(in crate::chat) fn track_first_for_test(&mut self, endpoint: EndpointId, text: &str) {
+    pub(in crate::chat) fn track_first_for_test(
+        &mut self,
+        endpoint: EndpointId,
+        text: &str,
+        workspace: &str,
+    ) {
         self.chats.home.jobs.push(Job::first(
             self.endpoints[self.selected_endpoint].id.clone(),
             ConnectTarget::Local,
             Agent::Claude,
             text.to_owned(),
-            "made".into(),
+            workspace.to_owned(),
             endpoint,
         ));
     }

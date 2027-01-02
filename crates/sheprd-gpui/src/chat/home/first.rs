@@ -452,7 +452,7 @@ impl SheprdWindow {
         }
     }
 
-    fn reveal_first_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::chat) fn reveal_first_sidebar(&mut self, cx: &mut Context<Self>) {
         let Some(screen) = &mut self.chats.home.screen else {
             return;
         };
