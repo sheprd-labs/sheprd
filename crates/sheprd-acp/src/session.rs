@@ -343,6 +343,7 @@ pub(crate) struct Session<R: FnMut(Update)> {
     hook_steer: steer::HookSteer,
     shelf: shelf::Shelf,
     idle: idle::Idle,
+    // Drop the journal (including its last draft write) before the thread lock.
     journal: durable::Journal,
     /// Both stores need exclusivity, even if transcript writes stop.
     thread_lock: Option<sheprd_chat_protocol::thread::Lock>,
@@ -673,6 +674,7 @@ impl<R: FnMut(Update)> Session<R> {
                 self.ack(conn, id, Some(Rejection::Unsupported));
             }
             Input::Shutdown => {
+                self.flush_drafts();
                 self.save_history(true);
                 self.keep_entries();
                 self.bye(ByeReason::Exiting);
@@ -693,6 +695,7 @@ impl<R: FnMut(Update)> Session<R> {
             .into_iter()
             .chain(self.idle.deadline())
             .chain(self.shelf.deadline())
+            .chain(self.draft_deadline())
             .chain(self.next_pod)
             .chain(self.worktree_rail.next_tick())
             .chain(self.worktree_reviews.next_tick())
@@ -731,6 +734,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         self.poll_time_limit(now);
         self.release_unused_pod();
+        self.tick_drafts(now);
         self.retry_network(now);
         self.poll_pod(now, false);
         self.poll_inbox(now);

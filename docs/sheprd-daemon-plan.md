@@ -70,7 +70,7 @@ Clients (simultaneous, equal):
 Under the user's private state directory (`$XDG_STATE_HOME/sheprd/daemon` on
 Unix, `%LOCALAPPDATA%\sheprd\daemon` on Windows; `0700` on Unix):
 
-- `state.db` (+ `-wal` / `-shm`): SQLite WAL database (`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;`).
+- `state.db` (+ `-wal` / `-shm`) uses SQLite WAL with `synchronous=NORMAL` and `foreign_keys=ON`. Batching syncs at checkpoints reduces disk I/O and battery use. A power cut can lose recent chat identities and command receipts.
 - `daemon.sock` (Unix) / `\\.\pipe\sheprd-daemon` (Windows): host control socket.
 - `daemon.lock` + `daemon.json`: single-instance lock, PID, version, boot ID.
 - `ptys/<terminal_id>.sock` (Unix) / `\\.\pipe\sheprd-pty-<id>` (Windows): detached PTY holder endpoints.
