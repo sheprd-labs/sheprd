@@ -486,6 +486,19 @@ class CiPolicy(unittest.TestCase):
                     line = scoped.format(leg=leg, command=command.format('"${scope[@]}"'))
                 self.assertIn(line, JOBS[name])
 
+    def test_windows_tests_leave_only_unlabelled_pull_requests(self):
+        condition = re.search(r"^          - task: \$\{\{ (.+) && 'check' \|\| 'none' \}\}$",
+                              JOBS["windows"], re.M)[1]
+        self.assertIn("      windows_tests: ${{ steps.scope.outputs.windows_tests }}\n", JOBS["commits"])
+        for event, tests in itertools.product(("pull_request", "push", "workflow_dispatch"),
+                                              ("true", "false", "")):
+            context = self.context(**{"github.event_name": event,
+                                      "needs.commits.outputs.windows_tests": tests})
+            with self.subTest(event=event, tests=tests):
+                # Main keeps its tests whatever ci-scope.py printed.
+                self.assertEqual(evaluate_condition(condition, context),
+                                 event == "pull_request" and tests != "true")
+
     def test_shards_cover_every_test_and_run_doctests_once(self):
         def commands(partition):
             with tempfile.TemporaryDirectory() as root:

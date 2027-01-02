@@ -12,13 +12,16 @@ requires the full matrix on main (scripts/release/check-ci.py).
 Windows, the slowest hosted platform, runs only for what a Windows build
 reads: Windows files, cfg gates but those on macOS alone, dependencies, the
 toolchain, CI selection, or the `windows` or `full-ci` label. A pull request
-that needs every platform for macOS code leaves Windows to main.
+that needs every platform for macOS code leaves Windows to main. Windows lint
+runs whenever Windows does, but its tests, far slower, only with one of those
+labels: otherwise main finds what they catch.
 
 Prints GitHub step outputs:
   full           `true` for every platform and the whole workspace
   every_leg      `true` for the leg a pull request leaves to main:
                  the macOS all-features pass
   windows        `true` when Windows runs too (never without `full`)
+  windows_tests  `true` when Windows runs its tests, not lint alone
   cargo_scope    `--workspace`, `-p NAME ...`, or empty when no crate changed
   gpui           `true` when sheprd-gpui is in scope
 """
@@ -128,7 +131,10 @@ def plan(event, labels, changed, diff_lines, members, dependents):
                    or any(path in FULL_PATHS or BUILD_PATH.search(path) or WINDOWS_PATH.search(path)
                           for path in changed)
                    or any(windows_line(line) for line in diff_lines))
-        return {"full": "true", "every_leg": every_leg, "windows": str(windows).lower(), "cargo_scope": "--workspace", "gpui": "true"}
+        windows_tests = (event != "pull_request" or changed is None
+                         or bool(WINDOWS_LABELS & set(labels)))
+        return {"full": "true", "every_leg": every_leg, "windows": str(windows).lower(),
+                "windows_tests": str(windows_tests).lower(), "cargo_scope": "--workspace", "gpui": "true"}
     seeds = set()
     everything = False
     for path in changed:
@@ -140,8 +146,8 @@ def plan(event, labels, changed, diff_lines, members, dependents):
             everything = True
     scope = set(dependents) if everything else reach(seeds, dependents)
     cargo_scope = "--workspace" if everything else " ".join(f"-p {name}" for name in sorted(scope))
-    return {"full": "false", "every_leg": every_leg, "windows": "false", "cargo_scope": cargo_scope,
-            "gpui": str("sheprd-gpui" in scope).lower()}
+    return {"full": "false", "every_leg": every_leg, "windows": "false",
+            "windows_tests": "false", "cargo_scope": cargo_scope, "gpui": str("sheprd-gpui" in scope).lower()}
 
 
 def git(*args):

@@ -155,6 +155,7 @@ jobs:
       website: ${{ steps.changes.outputs.website }}
       windows: ${{ steps.scope.outputs.windows }}
       windows_native: ${{ steps.changes.outputs.windows_native }}
+      windows_tests: ${{ steps.scope.outputs.windows_tests }}
       windows_package: ${{ steps.changes.outputs.windows_package }}
     # Runs on hosted Ubuntu so this ~10s gate never stalls every downstream
     # job behind 14-minute Rust builds on the small self-hosted Linux VM pool.
@@ -527,7 +528,8 @@ jobs:
         run: ./target/debug/sheprd --check
 
   # Match the other platforms' Rust checks without an extra optimized build,
-  # on main and on pull requests that need every platform.
+  # on main and on pull requests that need every platform. Those pull requests
+  # run lint alone unless labelled `windows` or `full-ci`; main always tests.
   # Native GUI tests run in windows-native; the Windows release builds run in
   # the release workflow. Windows ARM64 is only built, not tested: the release
   # workflow builds, installs and smoke-tests it on every merge to main.
@@ -557,6 +559,8 @@ jobs:
             shard: 2
           - task: lint
             shard: 3
+          # `none` names no task, so it leaves the tests in.
+          - task: ${{ github.event_name == 'pull_request' && needs.commits.outputs.windows_tests != 'true' && 'check' || 'none' }}
     runs-on: ${{ matrix.runner }}
     # One process per test: unsplit, a green run on main took 58 minutes.
     timeout-minutes: 90
