@@ -160,6 +160,17 @@ class SlotTest(unittest.TestCase):
         (old / "done").touch()
         self.until(lambda: self.admitted(new))
 
+    def test_only_a_lone_worker_can_rebuild_a_missing_queue(self):
+        first, _ = self.worker("sheprd", "first")
+        self.until(lambda: self.admitted(first))
+        queue = self.root / ".local/state/mf-job-slot/workers.json"
+        queue.unlink()
+        second, contender = self.worker("moonframe", "second")
+        self.assertNotEqual(contender.wait(timeout=5), 0)
+        self.assertIn("other workers active", (second / "log").read_text())
+        self.assertFalse(self.admitted(second))
+        self.assertFalse(queue.exists())
+
     def test_it_refuses_to_run_unguarded(self):
         self.assertNotEqual(self.slot().returncode, 0)
         self.slot("--seed")
