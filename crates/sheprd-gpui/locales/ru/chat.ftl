@@ -506,3 +506,10 @@ chat-text-discard = Отменить
 
 chat-copy-link = Копировать ссылку на чат
 chat-copy-link-done = Ссылка на чат скопирована
+
+chat-private-note = Заметка только для вас
+chat-note-from = От { $name }
+chat-note-agent = Агент
+chat-note-pin = Закрепить
+chat-note-unpin = Открепить
+chat-note-saving = Сохранение…

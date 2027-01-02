@@ -415,7 +415,11 @@ fn filter(kind: &EntryKind, content: Content) -> Option<EntryKind> {
         }
         // A shared chat may become context for another agent. Omit personal
         // commands before the public projection replaces their call ids.
-        EntryKind::Tool(tool) if content.tools && !tool.has_private_command_text() => {
+        EntryKind::Tool(tool)
+            if content.tools
+                && !tool.has_private_command_text()
+                && !sheprd_chat_protocol::private_note::is_note_tool(tool) =>
+        {
             let mut remaining = MAX_TEXT;
             let mut visible = Vec::new();
             for item in &tool.content {

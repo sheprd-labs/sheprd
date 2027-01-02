@@ -39,6 +39,118 @@ fn snapshot(cursor: Cursor) -> ServerMessage {
 }
 
 #[test]
+fn private_notes_require_a_capable_owner_view_for_reading_and_pinning() {
+    for (client, revision, private_notes, visible) in [
+        (ClientKind::Gui, REVISION, false, true),
+        (ClientKind::Gui, 25, true, false),
+        (ClientKind::Gui, 24, true, false),
+        (ClientKind::Gui, 23, true, false),
+        (ClientKind::Gui, 22, true, false),
+        (ClientKind::RemoteInbox, 15, true, true),
+        (ClientKind::RemoteInbox, 15, false, false),
+        (ClientKind::Remote, REVISION, true, false),
+        (ClientKind::Cli, REVISION, true, false),
+        (ClientKind::Other, REVISION, true, false),
+    ] {
+        let fixture = server();
+        let (mut reader, mut writer) = connect(&fixture);
+        write_frame(
+            &mut writer,
+            &ClientMessage::Hello {
+                client,
+                revision,
+                private_notes,
+                time_limits: false,
+                version: VERSION,
+                since: None,
+                drafts: false,
+                auth: false,
+                initial_tail: 0,
+                lazy_media: false,
+                viewed: false,
+                reports: false,
+                roles: false,
+            },
+        )
+        .unwrap();
+        let Input::Attach(attach) = fixture.inputs.recv_timeout(WAIT).unwrap() else {
+            panic!("expected attach");
+        };
+        let note = CommandId::random();
+        let mut transcript = Transcript::new("Claude");
+        let limit = sheprd_chat_protocol::time_limit::TimeLimit {
+            ends_ms: 9_000,
+            reached: false,
+        };
+        transcript.time_limit = Some(limit);
+        transcript
+            .private_notes
+            .push(sheprd_chat_protocol::PrivateNote {
+                id: note,
+                from: EndpointId::random().chat_target(),
+                thread: None,
+                agent: None,
+                after: None,
+                posted_ms: 1,
+                text: "Private".into(),
+                pinned: false,
+            });
+        let cursor = Cursor::new_epoch();
+        if attach.delta {
+            attach
+                .outbox
+                .try_send(ServerMessage::DeltaSnapshot(Box::new(
+                    sheprd_chat_protocol::DeltaSnapshot {
+                        cursor: Cursor { seq: 1, ..cursor },
+                        base_seq: 0,
+                        truncated_before: None,
+                        entries: vec![],
+                        meta: transcript.meta(),
+                    },
+                )))
+                .unwrap();
+            let Some(ServerMessage::DeltaSnapshot(delta)) = read_frame(&mut reader).unwrap() else {
+                panic!("expected delta");
+            };
+            assert_eq!(!delta.meta.private_notes.is_empty(), visible);
+        }
+        attach
+            .outbox
+            .try_send(ServerMessage::Snapshot {
+                cursor,
+                transcript: Box::new(transcript),
+            })
+            .unwrap();
+        let Some(ServerMessage::Snapshot { transcript, .. }) = read_frame(&mut reader).unwrap()
+        else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(!transcript.private_notes.is_empty(), visible);
+        assert_eq!(transcript.time_limit, (revision >= 24).then_some(limit));
+        let id = CommandId::random();
+        write_frame(
+            &mut writer,
+            &ClientMessage::Command {
+                command: Command::PinPrivateNote {
+                    id: note,
+                    pinned: true,
+                },
+                id,
+            },
+        )
+        .unwrap();
+        match fixture.inputs.recv_timeout(WAIT).unwrap() {
+            Input::Command {
+                command: Command::PinPrivateNote { .. },
+                ..
+            } if visible => {}
+            Input::Unsupported { id: rejected, .. } if !visible => assert_eq!(id, rejected),
+            _ => panic!("unexpected pin outcome for {client:?}"),
+        }
+    }
+}
+
+#[test]
 fn an_older_client_starts_from_a_snapshot_and_never_sees_an_activity() {
     let fixture = server();
     let since = Cursor::new_epoch();

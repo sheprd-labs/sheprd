@@ -79,6 +79,7 @@ import org.sheprd.model.NewWorkspaceRequest
 import org.sheprd.model.PairingLink
 import org.sheprd.model.PaneKey
 import org.sheprd.model.ParentJump
+import org.sheprd.model.PrivateNotePins
 import org.sheprd.model.RailPickBook
 import org.sheprd.model.RailPicks
 import org.sheprd.model.PromptOrigin
@@ -162,6 +163,7 @@ class FleetController(
     }
 
     /** Each chat's agent picks, sent in order, and the agent it switches to next. */
+    val notePins = PrivateNotePins(scope) { key, command -> sendChatCommand(key, command) }
     val agentPicks = AgentPicks(scope) { key, command -> sendChatCommand(key, command) }
 
     private val _railPicks = MutableStateFlow(RailPickBook())

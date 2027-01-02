@@ -91,6 +91,7 @@ fn chat(since: Option<Cursor>) -> ClientMessage {
         auth: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
         rail: false,
         changes: false,
         view: View::Chat { pane: "p1".into() },
@@ -112,6 +113,7 @@ async fn a_chat_followed_in_the_background_is_not_opened_until_a_screen_shows_it
         auth: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
         rail: false,
         changes: false,
         view,
@@ -204,6 +206,7 @@ async fn only_a_phone_that_reads_drafts_is_sent_them() {
         auth: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
         rail: false,
         changes: false,
         view: View::Chat { pane: "p1".into() },
@@ -243,20 +246,38 @@ async fn only_a_phone_that_reads_drafts_is_sent_them() {
 }
 
 #[tokio::test]
-async fn only_a_phone_that_reads_roles_is_sent_them() {
+async fn only_capable_phones_receive_roles_and_private_notes() {
     let dir = tempfile::tempdir().unwrap();
     let cursor = Cursor::new_epoch();
     let (mut session, burst) = linked(dir.path(), cursor).await;
     let mut roles = sheprd_chat_protocol::Roles::default();
     roles.switch(Some(fixtures::role()), None);
     let picked = Change::Roles { roles };
+    let note = Change::PrivateNotes {
+        notes: vec![sheprd_chat_protocol::PrivateNote {
+            id: sheprd_chat_protocol::CommandId::random(),
+            from: EndpointId::random().chat_target(),
+            thread: None,
+            agent: None,
+            after: None,
+            posted_ms: 42,
+            text: "All findings fixed".into(),
+            pinned: true,
+        }],
+    };
     let mut held = cursor;
-    for reads in [true, false] {
+    for (reads, picked) in [
+        (true, picked.clone()),
+        (false, picked),
+        (true, note.clone()),
+        (false, note),
+    ] {
         let subscribe = ClientMessage::Subscribe {
             background: false,
             drafts: false,
             auth: false,
-            roles: reads,
+            roles: reads && matches!(picked, Change::Roles { .. }),
+            private_notes: reads && matches!(picked, Change::PrivateNotes { .. }),
             time_limits: false,
             rail: false,
             changes: false,
@@ -300,6 +321,7 @@ async fn only_a_phone_that_reads_time_limits_is_sent_them() {
             auth: false,
             roles: false,
             time_limits: reads,
+            private_notes: false,
             rail: false,
             changes: false,
             view: View::Chat { pane: "p1".into() },

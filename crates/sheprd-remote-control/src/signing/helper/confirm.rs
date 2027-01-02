@@ -103,6 +103,7 @@ pub(super) fn asked(
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
     };
     write_frame(&mut writer, &hello)?;
     let id = CommandId::random();

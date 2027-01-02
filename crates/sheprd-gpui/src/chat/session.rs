@@ -478,6 +478,12 @@ impl Session {
         std::mem::take(&mut self.tail_changed)
     }
 
+    pub(super) fn pinning_note(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.command, Command::PinPrivateNote { .. }))
+    }
+
     /// The last mode requested, until the program accepts or rejects it.
     pub(super) fn pending_mode(&self) -> Option<&str> {
         self.pending
@@ -530,16 +536,6 @@ impl Session {
             let _ = self.credit.observe(&self.transcript);
         }
         Ok(changed)
-    }
-
-    /// Updates the pane/title/workspace labels used for live notifications.
-    pub(crate) fn set_notify_context(&mut self, pane: String, title: String, workspace: String) {
-        self.notify.set_context(pane, title, workspace);
-    }
-
-    /// Drains live notification decisions queued since the last poll.
-    pub(crate) fn take_notifications(&mut self) -> Vec<notifications::Event> {
-        self.notify.take()
     }
 
     fn apply(&mut self, message: ServerMessage) -> Result<bool> {

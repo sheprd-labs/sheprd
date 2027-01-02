@@ -138,6 +138,7 @@ pub(crate) struct ChatPane {
     pub(crate) list: ListState,
     list_history: super::session::HistoryState,
     list_keys: Vec<(EntryId, u64)>,
+    note_rows: Vec<(sheprd_chat_protocol::CommandId, EntryId)>,
     /// The scrollbar's hold and the column its track runs down.
     pub(crate) thumb: super::view::scrollbar::Hold,
     list_snapshots: u64,
@@ -349,6 +350,7 @@ impl ChatPane {
             list,
             list_history: Default::default(),
             list_keys: Vec::new(),
+            note_rows: Vec::new(),
             list_snapshots: 0,
             menu: None,
             menu_search: None,

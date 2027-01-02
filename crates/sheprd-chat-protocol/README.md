@@ -202,8 +202,9 @@ another agent or model answers once: `Command::PromptOnce`, `Queued::once`,
 divider around such a prompt as a `Notice`. Revision 24 adds time limits:
 `Transcript::time_limit`, `Change::TimeLimit`, `Command::SetTimeLimit`, and
 `Command::ExtendTimeLimit`; `Hello::time_limits` asks for them whatever the
-revision. A client
-that sends no revision always starts from a
+revision. Revision 25 adds worktree review reports. Revision 26 adds private
+notes for desktop readers. The phone bridge opts in with `Hello::private_notes`
+independently of its revision. A client that sends no revision always starts from a
 snapshot, and each change it could not read reaches it as `Change::Clients`
 with the count it already holds, so its cursor still moves one step at a time.
 A client before revision 5 gets each handoff entry as the `Notice` it stands

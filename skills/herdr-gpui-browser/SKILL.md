@@ -718,6 +718,7 @@ what Sheprd shows or keeps.
 | Start a chat on a given model without changing the person's usual one | `sheprd chat new [AGENT] --model MODEL --pane ID` |
 | Have a faster or cheaper model answer one prompt in your own chat, then get the chat back | `sheprd chat once [AGENT] --model sonnet --prompt TEXT`, then end your turn; `--context prompt` gives it no conversation |
 | Hand another agent a task, shown as your brief in its new chat | `sheprd chat new [AGENT] --pane ID --prompt-file PATH` |
+| Leave a private update for the person in a chat on this host, without waking its agent or adding context | `sheprd chat note --pane ID --text TEXT [--pin]` |
 | Tell a chat yours started something more, while it works or after | `sheprd chat message --pane ID --prompt TEXT` |
 | Start a chat with another agent in a new tab, shown as a native chat view | `sheprd chat new claude`, then `sheprd chat` for its status |
 | Inspect a live chat's mobile inbox, organize it or cancel pending quota recovery | `sheprd chat inbox [--pane ID]` shows state. Supply settle, snooze --until-ms UNIX_MS, wake, reopen, undo or cancel before --pane. Scheduling recovery requires phone confirmation. |

@@ -13,9 +13,11 @@ import org.sheprd.model.EntryKind
 import org.sheprd.model.MarkdownBlock
 import org.sheprd.model.PaneKey
 import org.sheprd.model.ParentJump
+import org.sheprd.model.PrivateNote
 import org.sheprd.model.ResponsePoint
 import org.sheprd.model.SessionInfo
 import org.sheprd.model.SheprdJson
+import org.sheprd.model.Transcript
 import org.sheprd.model.TurnEnd
 import org.sheprd.model.UpdateDigest
 import org.sheprd.model.UpdateLine
@@ -47,6 +49,22 @@ class ContinuationDestinationTests {
         val old = SheprdJson.decodeFromString<SessionInfo>("""{"id":"old"}""")
         assertEquals(ParentTarget.Row(0), jump.target(pane, old, rows))
         assertEquals(ParentTarget.Row(1), ParentJump(pane, 7).target(pane, session, rows))
+    }
+
+    @Test
+    fun `parent jump skips the private note between restored prompts`() {
+        val pane = PaneKey("host", "parent")
+        val note = PrivateNote("note", after = 1, from = "review", text = "Fixed", postedMs = 1, pinned = false)
+        val session = SessionInfo(id = "s", restoredEntries = mapOf(1L to 7L, 2L to 9L))
+        val chat = Transcript(
+            agent = "Claude",
+            entries = listOf(Entry(7, EntryKind.User("Review")), Entry(9, EntryKind.User("Next"))),
+            session = session,
+            privateNotes = listOf(note),
+        )
+        val rows = flattenChatTurns(chat.entries, promptsOnly = false, notes = chat.notesForDisplay)
+        assertEquals(ChatListItem.Note(note.copy(after = 7)), rows[1])
+        assertEquals(ParentTarget.Row(2), ParentJump(pane, 2).target(pane, session, rows))
     }
 
     @Test

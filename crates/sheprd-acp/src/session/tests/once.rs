@@ -166,6 +166,37 @@ fn model(harness: &Harness) -> Option<&str> {
 }
 
 #[test]
+fn private_notes_survive_a_one_off_answer_without_entering_either_prompt() {
+    let mut harness = talked();
+    let secret = "Only the owner should see this";
+    harness.command(
+        1,
+        Command::PostPrivateNote {
+            message: Box::new(sheprd_chat_protocol::WorkerMessage {
+                from: sheprd_chat_protocol::EndpointId::random(),
+                thread: None,
+                agent: None,
+                text: secret.into(),
+            }),
+            pinned: true,
+        },
+    );
+    let notes = harness.transcript().private_notes.clone();
+    assert_eq!(notes.len(), 1);
+    ask_once(&mut harness, "small thing", sonnet(OnceContext::Short));
+    let (_outbox, sent) = answers_as(&mut harness, 1);
+    assert_eq!(harness.transcript().private_notes, notes);
+    assert!(blocks(&sent[0]).iter().all(|block| !block.contains(secret)));
+    say_as(&mut harness, 1, "once", reply("Done"));
+    ends_turn(&mut harness, 1, &sent[0]);
+    let claude = comes_back(&mut harness, 2);
+    assert_eq!(harness.transcript().private_notes, notes);
+    ask(&mut harness, "go on");
+    let prompt = blocks(requests(&claude).last().unwrap());
+    assert!(prompt.iter().all(|block| !block.contains(secret)));
+}
+
+#[test]
 fn another_model_answers_one_prompt_and_the_chat_continues_its_own_session() {
     let mut harness = talked();
     let reported = harness.opened.borrow().len();

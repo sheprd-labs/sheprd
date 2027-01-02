@@ -314,6 +314,7 @@ pub(crate) fn handshake_stream(
             reports: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
         },
     )?;
     loop {

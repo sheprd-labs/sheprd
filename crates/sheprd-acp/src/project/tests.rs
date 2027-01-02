@@ -99,6 +99,46 @@ fn closing_ends_the_streaming_entry() {
 }
 
 #[test]
+fn private_note_tool_updates_do_not_publish_the_command_or_its_output() {
+    let command = "/usr/bin/sheprd chat note --pane p --text 'confidential\nmore'";
+    for start in [
+        json!({"title":crate::harness::out::command_title(command)}),
+        json!({"title":"Run shell","rawInput":{"command":command}}),
+        json!({"title":"Run shell","content":[{"type":"content","content":{"type":"text","text":command}}]}),
+    ] {
+        let mut projector = Projector::default();
+        let mut transcript = Transcript::default();
+        let mut call = json!({"sessionUpdate":"tool_call","toolCallId":"post","kind":"execute","status":"in_progress"});
+        call.as_object_mut()
+            .unwrap()
+            .extend(start.as_object().unwrap().clone());
+        apply(&mut projector, &mut transcript, call);
+        assert!(
+            !serde_json::to_string(&transcript)
+                .unwrap()
+                .contains("confidential")
+        );
+        apply(
+            &mut projector,
+            &mut transcript,
+            json!({"sessionUpdate":"tool_call_update",
+            "toolCallId":"post","title":"Shell","status":"completed",
+            "content":[{"type":"content","content":{"type":"text","text":"confidential"}}]}),
+        );
+        let EntryKind::Tool(tool) = &transcript.entries[0].kind else {
+            panic!("expected tool")
+        };
+        assert_eq!(tool.status, ToolStatus::Completed);
+        assert_eq!(tool.title, private_note::COMMAND_TITLE);
+        assert!(
+            !serde_json::to_string(&transcript)
+                .unwrap()
+                .contains("confidential")
+        );
+    }
+}
+
+#[test]
 fn agent_call_ids_cannot_claim_a_user_command() {
     let mut projector = Projector::default();
     let mut transcript = Transcript::default();

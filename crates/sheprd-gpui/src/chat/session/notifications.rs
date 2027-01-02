@@ -42,6 +42,18 @@ pub(super) struct Tracker {
     pending: VecDeque<Event>,
 }
 
+impl super::Session {
+    /// Updates the pane/title/workspace labels used for live notifications.
+    pub(crate) fn set_notify_context(&mut self, pane: String, title: String, workspace: String) {
+        self.notify.set_context(pane, title, workspace);
+    }
+
+    /// Drains live notification decisions queued since the last poll.
+    pub(crate) fn take_notifications(&mut self) -> Vec<Event> {
+        self.notify.take()
+    }
+}
+
 impl Tracker {
     pub(super) fn set_context(&mut self, pane: String, title: String, workspace: String) {
         self.context.pane = pane;

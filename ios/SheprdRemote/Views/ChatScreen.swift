@@ -14,6 +14,7 @@ struct ChatScreen: View {
     let expectedThread: UUID?
     @State private var store: ChatStore?
     @State private var observer: ChatScreenObserver
+    /// The screen and the document share the timer sheet's presentation state.
     @State private var chrome = ChatChromeState()
     @State private var showingSession = false
     @State private var continuation: ConversationDestination?
@@ -199,6 +200,9 @@ struct ChatScreen: View {
         .hidesConnectionToast()
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if let note = observer.pinnedNote, !LockState.shared.hidesNames {
+                    ChatNoteRow(note: note, key: key, readOnly: observer.composerTranscript?.readOnly != false, banner: true).id(note.id)
+                }
                 if !LockState.shared.hidesNames,
                    let origin = model.fleet.machines.first(where: { $0.id == key.device })?.home?.origin(of: key.pane) {
                     let parent = origin.chat

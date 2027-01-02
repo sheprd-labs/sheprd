@@ -82,6 +82,25 @@ impl ChatPane {
         if let Some(id) = was_last {
             self.remeasure(id);
         }
+        let transcript = self.session.transcript();
+        let rows: Vec<_> = transcript
+            .private_notes
+            .iter()
+            .filter_map(|n| {
+                // The first list item also hosts any notes above the chat.
+                let row = transcript.note_row(n).unwrap_or(0);
+                Some((n.id, transcript.entries.get(row)?.id))
+            })
+            .collect();
+        if self.note_rows != rows {
+            if !history {
+                for (_, id) in self.note_rows.iter().chain(&rows) {
+                    self.remeasure(*id);
+                }
+                self.glide.note_output();
+            }
+            self.note_rows = rows;
+        }
         self.sync_tool_pane(history);
         // Entries the program dropped to keep its transcript bounded do not
         // come back, so neither does what was remembered of them.

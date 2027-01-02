@@ -425,7 +425,10 @@ fn chat_pull_requests_status(error: &crate::chat::pull_requests::Error) -> u8 {
         | Error::Review(_)
         | Error::ReviewJson(_)
         | Error::Rejected(
-            Rejection::InvalidPullRequest | Rejection::InvalidRailPanel | Rejection::InvalidReview,
+            Rejection::InvalidPullRequest
+            | Rejection::InvalidRailPanel
+            | Rejection::InvalidReview
+            | Rejection::InvalidNote,
         ) => exit::USAGE,
         Error::NoPaneChat(_)
         | Error::NoPullRequest

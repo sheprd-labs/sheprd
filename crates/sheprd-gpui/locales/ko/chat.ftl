@@ -377,3 +377,10 @@ chat-queue-held-note = 보낼 때까지 보류됩니다
 
 chat-copy-link = 채팅 링크 복사
 chat-copy-link-done = 채팅 링크를 복사했습니다
+
+chat-private-note = 나만 볼 수 있는 메모
+chat-note-from = 보낸 곳 { $name }
+chat-note-agent = 에이전트
+chat-note-pin = 고정
+chat-note-unpin = 고정 해제
+chat-note-saving = 저장 중…

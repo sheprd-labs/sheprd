@@ -17,6 +17,7 @@ async fn labels_follow_home_subscriptions_and_survive_restart() {
             auth: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
             rail: false,
             changes: false,
             view: wire::View::Home,

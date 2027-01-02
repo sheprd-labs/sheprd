@@ -22,7 +22,9 @@ const MINUTES_ENV: &str = "SHEPRD_CHAT_HIBERNATE_MINUTES";
 pub(super) fn uses(command: &Command) -> bool {
     !matches!(
         command,
-        Command::SetIdleSleep { .. }
+        Command::PostPrivateNote { .. }
+            | Command::PinPrivateNote { .. }
+            | Command::SetIdleSleep { .. }
             | Command::SetVirtualPods { .. }
             // What becomes of the agent's own chats and worktrees.
             | Command::HoldStartedChat { .. }

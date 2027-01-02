@@ -342,7 +342,7 @@ impl Projection {
         let input = input
             .as_str()
             .map_or_else(|| input.to_string(), str::to_owned);
-        let tool = Tool {
+        let mut tool = Tool {
             call_id: call.to_owned(),
             content: vec![ToolContent::Text {
                 text: self.clip(&input, TEXT),
@@ -354,6 +354,9 @@ impl Projection {
             status: ToolStatus::Pending,
             title: described.title,
         };
+        if sheprd_chat_protocol::private_note::contains_command(&input) {
+            sheprd_chat_protocol::private_note::redact_tool(&mut tool);
+        }
         self.tools
             .insert(call.to_owned(), self.transcript.entries.len());
         self.push(id, EntryKind::Tool(tool));
@@ -378,7 +381,7 @@ impl Projection {
         let EntryKind::Tool(tool) = &mut self.transcript.entries[index].kind else {
             return;
         };
-        if !content.is_empty() {
+        if !content.is_empty() && tool.title != sheprd_chat_protocol::private_note::COMMAND_TITLE {
             tool.content.truncate(1);
             tool.content.push(ToolContent::Text { text: content });
         }

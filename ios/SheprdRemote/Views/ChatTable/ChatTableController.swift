@@ -87,15 +87,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         table.backgroundColor = .clear
         table.keyboardDismissMode = .interactive
         table.contentInset = UIEdgeInsets(top: headerInset, left: 0, bottom: 24, right: 0)
-        table.register(ChatDividerCell.self, forCellReuseIdentifier: ChatDividerCell.reuseID)
-        table.register(ChatLabelCell.self, forCellReuseIdentifier: ChatLabelCell.reuseID)
-        table.register(ChatTextBlockCell.self, forCellReuseIdentifier: ChatTextBlockCell.reuseID)
-        table.register(ChatQuoteCell.self, forCellReuseIdentifier: ChatQuoteCell.reuseID)
-        table.register(ChatPromptCell.self, forCellReuseIdentifier: ChatPromptCell.reuseID)
-        table.register(ChatCodeCell.self, forCellReuseIdentifier: ChatCodeCell.reuseID)
-        table.register(ChatStepsCell.self, forCellReuseIdentifier: ChatStepsCell.reuseID)
-        table.register(ChatChangesCollapsedCell.self, forCellReuseIdentifier: ChatChangesCollapsedCell.reuseID)
-        table.register(UITableViewCell.self, forCellReuseIdentifier: Self.hostedID)
+        registerCells()
 
         let source = UITableViewDiffableDataSource<Int, String>(tableView: table) { [unowned self] table, indexPath, id in
             makeCell(table, indexPath, id)
@@ -327,7 +319,9 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         // Who answers, over the answer's first row once there is one.
         var answering: (turnId: EntryId, role: AgentRole)?
         var hasReview = false
+        var notes = NoteRows(config.filter.promptsOnly ? [] : transcript.notesForDisplay, readOnly: transcript.readOnly)
         for row in snapshot.rows {
+            notes.insert(before: Self.entryID(from: row.id), append: append)
             switch row.kind {
             case .divider, .prompt, .update, .showFullHere: answering = nil
             default:
@@ -434,6 +428,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             }
         }
 
+        notes.insert(before: nil, append: append)
         let home = model.fleet.machines.first { $0.id == key.device }?.home
         let asked = home?.secrets(forPane: key.pane) ?? []
         for secret in asked where !askedSecrets.contains(where: { $0.id == secret.id }) {
@@ -587,6 +582,8 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             )
             return cell
 
+        case let .privateNote(note, readOnly):
+            return hostedCell(table, indexPath, id: id) { ChatNoteRow(note: note, key: key, readOnly: readOnly) }
         case let .roleSwitch(prompt):
             return hostedCell(table, indexPath, id: id) { RoleSwitchLine(prompt: prompt) }
 

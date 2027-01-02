@@ -12,6 +12,7 @@ import org.sheprd.model.ComponentFence
 import org.sheprd.model.Entry
 import org.sheprd.model.EntryKind
 import org.sheprd.model.MarkdownBlock
+import org.sheprd.model.PrivateNote
 import org.sheprd.model.PromptRole
 import org.sheprd.model.ResponsePoint
 import org.sheprd.model.Roles
@@ -25,6 +26,11 @@ import org.sheprd.model.UpdateTurns
 internal sealed class ChatListItem {
     abstract val key: String
     abstract val contentType: String
+
+    data class Note(val note: PrivateNote) : ChatListItem() {
+        override val key = "private-note:${note.id}"
+        override val contentType = "private-note"
+    }
 
     data class Prompt(
         val turnId: Long,
@@ -106,18 +112,30 @@ internal fun flattenChatTurns(
     /** Runs of updates shown in full, by the prompt of one of their turns. */
     opened: Set<Long> = emptySet(),
     roles: Roles? = null,
+    notes: List<PrivateNote> = emptyList(),
     digest: (EntryKind.User) -> UpdateDigest? = { null },
 ): List<ChatListItem> {
     val points = ResponsePoint.points(entries)
     val updates = UpdateTurns(ChatTurns.split(entries), opened, folds = !promptsOnly, digest = digest)
     val turns = updates.turns
-    if (turns.isEmpty()) return emptyList()
+    if (turns.isEmpty() && notes.isEmpty()) return emptyList()
     val acting = PromptRole.of(roles, turns.filter { it.id !in updates.lines }.mapNotNull { it.prompt?.id })
     return buildList(turns.size * 4) {
         // Steering prompts split display sections but only a response footer closes a turn.
         val steps = mutableListOf<Tool>()
+        var next = 0
+        fun notesBefore(entry: Long?) {
+            if (promptsOnly) return
+            while (next < notes.size) {
+                val note = notes[next]
+                if (entry != null && (note.after ?: Long.MIN_VALUE) >= entry) break
+                add(ChatListItem.Note(note))
+                next++
+            }
+        }
         for (turn in turns) {
             turn.prompt?.let { p ->
+                notesBefore(p.id)
                 val userText = (p.kind as? EntryKind.User)?.text.orEmpty()
                 val line = updates.lines[turn.id]
                 if (line != null) {
@@ -145,6 +163,7 @@ internal fun flattenChatTurns(
             }
             var toolIndex = 0
             for ((entryIdx, entry) in turn.entries.withIndex()) {
+                notesBefore(entry.id)
                 when (val kind = entry.kind) {
                     is EntryKind.ToolEntry -> steps.add(tools[toolIndex++])
                     is EntryKind.TurnEntry -> {
@@ -188,6 +207,7 @@ internal fun flattenChatTurns(
                 }
             }
         }
+        notesBefore(null)
     }
 }
 

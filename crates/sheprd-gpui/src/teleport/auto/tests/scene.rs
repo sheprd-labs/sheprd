@@ -19,13 +19,13 @@ use crate::{
 };
 use gpui::{App, Entity, TestAppContext, VisualTestContext};
 use mover::{Ending, Mover, Order};
-use queue::Queue;
+use queue::{Queue, State};
 use sheprd_chat_protocol::{CommandId, EndpointId, MoveNews};
 use sheprd_client::ConnectTarget;
 use sheprd_session::Keeper;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
@@ -100,7 +100,8 @@ pub(super) struct Fake {
     pub(super) runs: Mutex<Vec<String>>,
     pub(super) at_once: AtomicUsize,
     pub(super) most_at_once: AtomicUsize,
-    pub(super) told: Mutex<Vec<(String, EndpointId, MoveNews)>>,
+    told: Mutex<Vec<(String, EndpointId, MoveNews)>>,
+    delivered: Condvar,
     /// The ID each of those went out under.
     pub(super) ids: Mutex<Vec<CommandId>>,
     /// Whether no chat can be told anything.
@@ -137,6 +138,22 @@ impl Fake {
 
     pub(super) fn told(&self) -> Vec<(String, EndpointId, MoveNews)> {
         self.told.lock().unwrap().clone()
+    }
+
+    // Delivery runs on a worker after the ledger has synced to disk. The
+    // timeout guards against a missing notification on a stalled worker.
+    fn wait_for_delivery(&self, count: usize) {
+        let (told, _) = self
+            .delivered
+            .wait_timeout_while(self.told.lock().unwrap(), Duration::from_secs(10), |told| {
+                told.len() < count
+            })
+            .unwrap();
+        assert!(
+            told.len() >= count,
+            "timed out waiting for {count} notifications, attempted {}, delivered {told:?}",
+            self.tries.load(Ordering::SeqCst)
+        );
     }
 }
 
@@ -281,6 +298,7 @@ impl Mover for Fake {
         self.ids.lock().unwrap().push(id);
         let told = (place.endpoint_id.clone(), chat.clone(), news.clone());
         self.told.lock().unwrap().push(told);
+        self.delivered.notify_all();
         Ok(())
     }
 }
@@ -465,12 +483,16 @@ impl<'a> Scene<'a> {
     }
 
     pub(super) fn step(&mut self) {
+        self.step_by(Duration::from_secs(1));
+    }
+
+    fn step_by(&mut self, elapsed: Duration) {
         self.sample();
         self.cx
             .update(|_, cx| cx.default_global::<History>().settle());
         let now = self.now;
         self.update(|view, window, cx| view.step_auto_moves(now, window, cx));
-        self.now += Duration::from_secs(1);
+        self.now += elapsed;
         // For the threads a step may wait for.
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -481,13 +503,29 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// Steps until `done`, within less than a queued move waits.
+    /// Keep the simulated wait shorter than the queue expiry. An active
+    /// move waits for real ledger writes, so give its worker wall time
+    /// without burning through the simulated clock of the other moves.
     pub(super) fn until(&mut self, what: &str, done: impl Fn(&Queue) -> bool) {
-        for _ in 0..1500 {
-            if self.cx.update(|_, cx| done(cx.global::<Queue>())) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let limit = self.now + Duration::from_secs(1500);
+        while self.now < limit && Instant::now() < deadline {
+            let (finished, moving) = self.cx.update(|_, cx| {
+                let queue = cx.global::<Queue>();
+                let moving = queue
+                    .moves
+                    .iter()
+                    .any(|m| matches!(m.state, State::Moving(_)));
+                (done(queue), moving)
+            });
+            if finished {
                 return;
             }
-            self.step();
+            self.step_by(if moving {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(1)
+            });
         }
         panic!("never {what}");
     }
@@ -497,12 +535,7 @@ impl<'a> Scene<'a> {
     }
 
     pub(super) fn until_told(&mut self, count: usize) -> Vec<(String, EndpointId, MoveNews)> {
-        for _ in 0..2000 {
-            if self.hosts.told().len() >= count {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.hosts.wait_for_delivery(count);
         // Whatever else was on its way arrives too.
         self.steps(20);
         self.hosts.told()

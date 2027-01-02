@@ -97,6 +97,7 @@ mod pending_drafts;
 mod phases;
 mod pinned;
 mod prepared;
+mod private_notes;
 mod prompt_time;
 mod prs_ready;
 mod questions;
@@ -375,6 +376,7 @@ fn hello(since: Option<Cursor>) -> ClientMessage {
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
     }
 }
 

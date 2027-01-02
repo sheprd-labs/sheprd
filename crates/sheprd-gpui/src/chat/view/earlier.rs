@@ -57,10 +57,17 @@ impl SheprdWindow {
                 .into_any_element()
         };
         let fold = self.chats.pane(pane_id).and_then(|chat| chat.earlier());
+        let leading_notes = if index == 0 {
+            self.chats
+                .pane(pane_id)
+                .and_then(|chat| self.private_note_rows(chat, None, cx))
+        } else {
+            None
+        };
         if let Some(fold) = fold
             && fold.hides(index)
         {
-            return div().into_any_element();
+            return leading_notes.unwrap_or_else(div).into_any_element();
         }
         let mut row = shown(cx);
         if let Some(fold) = fold
@@ -111,6 +118,15 @@ impl SheprdWindow {
                 .child(time)
                 .into_any_element();
         }
+        if let Some(notes) = leading_notes {
+            row = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(notes)
+                .child(row)
+                .into_any_element();
+        }
         if index == 0
             && let Some(header) = self.render_chat_history_header(pane_id, cx)
         {
@@ -120,6 +136,17 @@ impl SheprdWindow {
                 .flex_col()
                 .child(header)
                 .child(row)
+                .into_any_element();
+        }
+        if let Some(chat) = self.chats.pane(pane_id)
+            && let Some(notes) = self.private_note_rows(chat, Some(index), cx)
+        {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(row)
+                .child(notes)
                 .into_any_element();
         }
         row

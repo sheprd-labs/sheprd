@@ -85,6 +85,7 @@ fn reads_survive_short_reads() {
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
     };
     let bytes = encode_frame(&message).unwrap();
     assert_eq!(

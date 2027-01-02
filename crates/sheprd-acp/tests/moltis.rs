@@ -225,6 +225,7 @@ impl Chat {
                 reports: false,
                 roles: false,
                 time_limits: false,
+                private_notes: false,
             },
         )
         .unwrap();

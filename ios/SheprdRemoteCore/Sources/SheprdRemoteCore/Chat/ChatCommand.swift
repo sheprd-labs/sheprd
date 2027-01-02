@@ -49,6 +49,7 @@ public enum ChatCommand: Encodable, Hashable, Sendable {
     /// computer counts from the end it keeps, as this phone's clock may
     /// differ; `limit` only tells what to show meanwhile.
     case extendTimeLimit(TimeLimit)
+    case pinPrivateNote(id: UUID, pinned: Bool)
     /// What this phone's composer now holds unsent (`DraftSync`), shared
     /// with the chat's other composers; empty text clears it.
     case setDraft(text: String, editor: UUID)
@@ -81,6 +82,7 @@ public enum ChatCommand: Encodable, Hashable, Sendable {
         case editToken = "edit_token"
         case fileToken = "file_token"
         case keep, attachment
+        case pinned
         case callId = "call_id"
         case methodId = "method_id"
         case whenIdle = "when_idle"
@@ -167,6 +169,10 @@ public enum ChatCommand: Encodable, Hashable, Sendable {
             try c.encode("switch_agent", forKey: .command)
             try c.encode(agent, forKey: .agent)
             try c.encode(true, forKey: .whenIdle)
+        case let .pinPrivateNote(id, pinned):
+            try c.encode("pin_private_note", forKey: .command)
+            try c.encode(id, forKey: .id)
+            try c.encode(pinned, forKey: .pinned)
         case let .setRole(role):
             try c.encode("set_role", forKey: .command)
             try c.encodeIfPresent(role, forKey: .role)

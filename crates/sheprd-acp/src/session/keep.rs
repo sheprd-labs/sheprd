@@ -83,12 +83,15 @@ pub(super) struct Keep {
     created_ms: Option<u64>,
     cwd: PathBuf,
     pub(super) dir: PathBuf,
+    pub(super) notes_unreadable: bool,
     marked: BTreeSet<EntryId>,
     /// A replayed prompt may need a later reply to identify its saved turn.
     /// Hold only IDs in the bounded transcript until replay ends or they leave it.
     replay_messages: BTreeSet<EntryId>,
     /// Provider history is untrusted until matched to an original entry.
     replaying: bool,
+    /// End of the saved conversation before any provider replay.
+    saved_tail: Option<EntryId>,
     /// Saved entries still available to match during initial recovery.
     recovery: Vec<Entry>,
     prompts: replay::Cursor,
@@ -113,6 +116,15 @@ pub(super) struct Opened {
 }
 
 impl Keep {
+    pub(super) fn note_anchor(&self, display: Option<EntryId>) -> Option<EntryId> {
+        // A partial replay may still need a reply to identify a repeated prompt.
+        // Never flush it or persist a transient display ID for a new note.
+        if self.replaying && self.saved_tail.is_some() {
+            return self.saved_tail;
+        }
+        display.map(|id| self.saved_id(id))
+    }
+
     /// Opens the thread of `start` for `agent`, continuing its record when
     /// there is one. `load` is the session the chat continues: a thread
     /// whose last segment is that session goes on in it; otherwise `agent`
@@ -178,11 +190,13 @@ impl Keep {
             created_ms: None,
             cwd,
             dir,
+            notes_unreadable: false,
             marked: entries.iter().map(|entry| entry.id).collect(),
             recovered,
             replay_messages: BTreeSet::new(),
             prompts,
             replaying,
+            saved_tail: last,
             unverified,
             recovery: if load.is_some() { recovery } else { Vec::new() },
             title: String::new(),
@@ -311,8 +325,15 @@ impl Keep {
                 } else if self.replaying && matches!(entry.kind, EntryKind::User { .. }) {
                     replayed.insert(entry.id);
                 }
-                if let (Some(content), EntryKind::Tool(tool)) = (output, &mut entry.kind) {
-                    tool.content.clone_from(content);
+                if let EntryKind::Tool(tool) = &mut entry.kind {
+                    if let Some(content) = output {
+                        tool.content.clone_from(content);
+                    }
+                    // A permission can still be showing the full command to
+                    // the person when a batch or shutdown flushes this call.
+                    if sheprd_chat_protocol::private_note::is_note_tool(tool) {
+                        sheprd_chat_protocol::private_note::redact_tool(tool);
+                    }
                 }
                 entry
             })

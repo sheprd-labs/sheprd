@@ -47,6 +47,21 @@ public struct Cursor: Codable, Hashable, Sendable {
     }
 }
 
+public struct PrivateNote: Codable, Hashable, Identifiable, Sendable {
+    public let id: UUID
+    public let after: EntryId?
+    public let from: String
+    public let agent: String?
+    public let text: String
+    public let postedMs: UInt64
+    public let pinned: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, after, from, agent, text, pinned
+        case postedMs = "posted_ms"
+    }
+}
+
 public struct Transcript: Codable, Hashable, Sendable {
     /// Sub-agents, background shells, and monitors, running or ended,
     /// oldest first.
@@ -80,6 +95,7 @@ public struct Transcript: Codable, Hashable, Sendable {
     /// What the person has the agent act as, over the conversation; `nil`
     /// from a program that keeps no roles, which is then never sent one.
     public var roles: Roles?
+    public var privateNotes: [PrivateNote] = []
     /// The service that owns the conversation, such as T3 Code, when it
     /// runs apart from the chat's pane; `nil` from programs that name none.
     public var service: ChatService?
@@ -99,6 +115,7 @@ public struct Transcript: Codable, Hashable, Sendable {
         case truncated, turn, usage, briefs
         case autoAccept = "auto_accept"
         case pullRequests = "pull_requests"
+        case privateNotes = "private_notes"
         case promptDelivery = "prompt_delivery_v1"
         case readOnly = "read_only"
         case runsCommands = "runs_commands"
@@ -127,6 +144,7 @@ public struct Transcript: Codable, Hashable, Sendable {
         runsCommands = try c.decodeIfPresent(Bool.self, forKey: .runsCommands) ?? false
         readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
         roles = try c.decodeIfPresent(Roles.self, forKey: .roles)
+        privateNotes = try c.decodeIfPresent([PrivateNote].self, forKey: .privateNotes) ?? []
         service = try c.decodeIfPresent(ChatService.self, forKey: .service)
         session = try c.decodeIfPresent(SessionInfo.self, forKey: .session)
         status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .starting
@@ -314,6 +332,31 @@ extension Transcript {
     /// The host reports only entries whose IDs changed when it replayed the thread.
     public func displayID(forSaved id: EntryId) -> EntryId {
         session?.restoredEntries?[String(id.value)] ?? id
+    }
+
+    /// The session can arrive after the notes. Keep their saved anchors
+    /// intact and order the rows by the entries the person currently sees.
+    public var notesForDisplay: [(note: PrivateNote, after: EntryId?)] {
+        privateNotes.map { note in
+            (note: note, after: note.after.map { noteAnchor($0) })
+        }.sorted { ($0.after ?? 0) < ($1.after ?? 0) }
+    }
+
+    private func noteAnchor(_ id: EntryId) -> EntryId {
+        guard let restored = session?.restoredEntries else { return id }
+        if let exact = restored[String(id.value)] { return exact }
+        guard entry(id) == nil else { return id }
+
+        // Providers can omit turn summaries. Follow the preceding replayed
+        // message only when the anchor predates the new display IDs.
+        var previous: (saved: UInt64, display: EntryId)?
+        for (key, display) in restored {
+            guard let saved = UInt64(key), saved < id.value,
+                  previous.map({ saved > $0.saved }) ?? true else { continue }
+            previous = (saved, display)
+        }
+        guard let previous, previous.display > id else { return id }
+        return previous.display
     }
 }
 

@@ -340,3 +340,22 @@ fn a_clients_idle_time_counts_from_the_last_use_and_is_no_use_itself() {
     command(&mut chat, set(10));
     assert!(chat.session.idle_at(later(11), |_, _| true));
 }
+
+#[test]
+fn private_note_leaves_the_agent_asleep() {
+    let mut chat = finished();
+    assert!(chat.session.idle_at(later(31), |_, _| true));
+    exit(&mut chat);
+    let note = Command::PostPrivateNote {
+        message: Box::new(sheprd_chat_protocol::WorkerMessage {
+            from: sheprd_chat_protocol::EndpointId::random(),
+            thread: None,
+            agent: Some(Agent::Codex),
+            text: "Fixed".into(),
+        }),
+        pinned: false,
+    };
+    assert_eq!(command(&mut chat, note), Flow::Continue);
+    assert!(chat.transcript().asleep);
+    assert_eq!(chat.transcript().private_notes.len(), 1);
+}

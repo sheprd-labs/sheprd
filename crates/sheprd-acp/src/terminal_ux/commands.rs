@@ -525,6 +525,7 @@ pub(crate) fn read_chat_preview_lines(
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
         initial_tail: u32::try_from(max_lines.min(64)).unwrap_or(64),
         lazy_media: true,
     };
@@ -565,6 +566,7 @@ fn send_chat_prompt(
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
         initial_tail: 8,
         lazy_media: true,
     };

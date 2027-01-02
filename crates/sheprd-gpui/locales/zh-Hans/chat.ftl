@@ -268,3 +268,10 @@ chat-queue-held-note = 保留到你发送为止
 
 chat-copy-link = 拷贝聊天链接
 chat-copy-link-done = 已拷贝聊天链接
+
+chat-private-note = 仅自己可见的备注
+chat-note-from = 来自 { $name }
+chat-note-agent = 智能体
+chat-note-pin = 置顶
+chat-note-unpin = 取消置顶
+chat-note-saving = 正在保存…

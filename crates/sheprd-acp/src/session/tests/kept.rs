@@ -899,3 +899,97 @@ fn a_failed_thread_write_keeps_cached_historical_images_through_idle_trim() {
     assert!(chat.session.log.is_empty());
     assert_eq!(chat.session.media.get(&media_id), Some(image));
 }
+
+fn post_note() -> Command {
+    Command::PostPrivateNote {
+        message: Box::new(sheprd_chat_protocol::WorkerMessage {
+            from: sheprd_chat_protocol::EndpointId::random(),
+            thread: None,
+            agent: Some(Agent::Claude),
+            text: "All findings fixed".into(),
+        }),
+        pinned: true,
+    }
+}
+
+#[test]
+fn private_note_keeps_its_saved_anchor_when_replayed_then_trimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = ThreadId::random();
+    let mut first = kept(dir.path(), thread, None);
+    let turn = prompt(&mut first, 1, "Review");
+    let saved = first.transcript().last_entry_id().unwrap();
+    let id = first.command(1, post_note());
+    first.agent_says("Review complete");
+    first.respond(turn, json!({"stopReason": "end_turn"}));
+    drop(first);
+
+    let mut history = Transcript::new("Claude");
+    history.entries = vec![
+        user_entry(1, "Earlier"),
+        user_entry(2, "Review"),
+        user_entry(3, "Next"),
+    ];
+    let mut resumed = kept_with(dir.path(), thread, Some("s1"), Some(history.clone()));
+    let live = resumed.transcript();
+    let display = live.session.as_ref().unwrap().restored_entries[&saved];
+    assert_ne!(display, saved);
+    let row = live.note_row(&live.private_notes[0]).unwrap();
+    assert_eq!(live.entries[row].id, display);
+    let before = live.entries[row + 1].id;
+    resumed.session.emit(Change::Truncate { before });
+    resumed.command(1, Command::PinPrivateNote { id, pinned: false });
+    drop(resumed);
+
+    let again = kept_with(dir.path(), thread, Some("s1"), Some(history));
+    let live = again.transcript();
+    let note = &live.private_notes[0];
+    assert!(!note.pinned);
+    assert_eq!(note.after, Some(saved));
+    let row = live.note_row(note).unwrap();
+    assert_eq!(live.entries[row].kind, user_entry(1, "Review").kind);
+}
+
+#[test]
+fn private_notes_return_with_a_saved_thread_but_never_enter_its_conversation_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = ThreadId::random();
+    let mut h = kept(dir.path(), thread, None);
+    let turn = prompt(&mut h, 1, "Review");
+    h.agent_says("Two findings");
+    h.respond(turn, json!({"stopReason": "end_turn"}));
+    let note = h.command(1, post_note());
+    drop(h);
+    let bytes = std::fs::read(thread::transcript_path(dir.path(), &thread)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("All findings fixed"));
+    let mut history = Transcript::new("Claude");
+    history.entries = vec![
+        user_entry(1, "Review"),
+        sheprd_chat_protocol::Entry {
+            id: EntryId(2),
+            kind: EntryKind::Agent {
+                text: "Two findings".into(),
+            },
+        },
+        user_entry(3, "Next task"),
+    ];
+    let h = kept_with(dir.path(), thread, Some("s1"), Some(history));
+    let restored = &h.transcript().private_notes[0];
+    // The provider skipped the turn summary the note was originally attached to.
+    assert_eq!(h.transcript().note_row(restored), Some(1));
+    assert_eq!(restored.id, note);
+    assert!(restored.pinned);
+    assert_eq!(restored.text, "All findings fixed");
+    drop(h);
+
+    let path = dir.path().join(format!("{thread}.notes"));
+    std::fs::write(&path, b"unreadable").unwrap();
+    let mut h = kept(dir.path(), thread, Some("s1"));
+    let replies = h.subscribe(1, false, None);
+    let attempt = h.command(1, post_note());
+    assert_eq!(
+        harnesses::rejection(&drain(&replies), attempt),
+        Some(Rejection::NoteStorage)
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"unreadable");
+}

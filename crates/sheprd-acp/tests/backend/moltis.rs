@@ -33,6 +33,7 @@ fn interact(mut stream: ByteStream, previous: &str, next: &str) -> String {
             reports: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
         },
     )
     .unwrap();

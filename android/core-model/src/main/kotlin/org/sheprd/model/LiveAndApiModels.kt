@@ -77,6 +77,7 @@ sealed class LiveRequest {
                     put("auth", true)
                     put("roles", true)
                     put("time_limits", true)
+                    put("private_notes", true)
                     // The panels beside the chat, which come as `chat_rail`.
                     put("rail", true)
                 }
@@ -300,6 +301,7 @@ sealed class ChatCommand {
     data class SetTimeLimit(val seconds: Long?) : ChatCommand()
     /** Moves the end of a running limit [seconds] later. The computer counts from the end it keeps, as this phone's clock may differ. */
     data class ExtendTimeLimit(val seconds: Long) : ChatCommand()
+    data class PinPrivateNote(val id: String, val pinned: Boolean) : ChatCommand()
 
     /** Starts a failed agent again; only for a chat whose status says it restarts. */
     data object Restart : ChatCommand()
@@ -434,6 +436,11 @@ sealed class ChatCommand {
             }
 
             is CancelAuth -> put("command", "cancel_auth")
+            is PinPrivateNote -> {
+                put("command", "pin_private_note")
+                put("id", id)
+                put("pinned", pinned)
+            }
             is SetRole -> {
                 put("command", "set_role")
                 if (role != null) put("role", SheprdJson.encodeToJsonElement(RoleBrief.serializer(), role))

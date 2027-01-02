@@ -17,6 +17,7 @@ fn messages_use_stable_tagged_json() {
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
     };
     assert_eq!(
         serde_json::to_value(&hello).unwrap(),

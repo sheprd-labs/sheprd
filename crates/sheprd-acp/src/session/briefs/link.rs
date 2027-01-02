@@ -230,6 +230,7 @@ pub(in crate::session) fn hold(
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
     };
     let id = CommandId::random();
     let command = ClientMessage::Command {

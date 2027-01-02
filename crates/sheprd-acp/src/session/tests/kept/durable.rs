@@ -25,6 +25,36 @@ fn retry(chat: &mut Harness, id: CommandId, command: Command) {
 }
 
 #[test]
+fn private_note_approval_shows_the_command_without_logging_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut h = kept(dir.path(), id, None);
+    prompt(&mut h, 1, "Review");
+    let command = "sheprd chat note --pane p --text confidential";
+    h.input(Input::Agent(
+        HarnessId::default(),
+        Inbound::Request {
+            id: wire::RequestId::Number(9),
+            method: "session/request_permission".into(),
+            params: json!({"sessionId": "s1",
+                "toolCall": {"toolCallId":"post", "title":command, "kind":"execute"},
+                "options":[{"optionId":"deny","name":"Deny","kind":"reject_once"}]}),
+        },
+    ));
+    assert_eq!(h.transcript().permissions[0].title, command);
+    h.session.keep_entries();
+    let saved = contents(dir.path(), &id);
+    assert!(
+        saved
+            .entries
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::Tool(t) if t.call_id == "post"))
+    );
+    let bytes = std::fs::read(thread::transcript_path(dir.path(), &id)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("confidential"));
+}
+
+#[test]
 fn restart_holds_uncertain_and_waiting_in_order_until_explicit_send() {
     let dir = tempfile::tempdir().unwrap();
     let id = ThreadId::random();

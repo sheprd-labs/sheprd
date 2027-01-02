@@ -17,6 +17,7 @@ pub(super) fn term(size: Option<TermSize>) -> ClientMessage {
         auth: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
         rail: false,
         changes: false,
         view: View::Term { pane: "p2".into() },

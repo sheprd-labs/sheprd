@@ -43,6 +43,7 @@ mod origin;
 pub mod outline;
 pub mod picks;
 mod private;
+pub mod private_note;
 pub mod proof;
 pub use moonkit_lumen::protocol as providers;
 pub mod prs_ready;
@@ -104,6 +105,7 @@ pub use move_news::MoveNews;
 pub use once::{MAX_ONCE_MODEL, Once, OnceContext, OnceMark};
 pub use origin::{Device, Origin, SPOKEN_TAG, Via, note_is_spoken};
 pub use outline::{OutlineGap, OutlineTurn};
+pub use private_note::PrivateNote;
 pub use pull_author::PullAuthor;
 pub use rail::{
     MAX_RAIL_PANELS, MAX_WORKTREE_RAIL_PANELS, RailAction, RailBadge, RailButton, RailCell,

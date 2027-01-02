@@ -98,6 +98,10 @@ pub(super) fn guide(sheprd: &Path, agent: &str, running: &Running) -> String {
          in a line. To correct it or give it more to do, while it works or after, run \
          `{sheprd} chat message --pane PANE --prompt TEXT` with the pane its report or `{sheprd} \
          chat` names, rather than starting another; it wakes this chat again when done.\n\
+         To leave the person an update in a chat on this computer (for example, after fixing its \
+         review findings), use `{sheprd} chat note --pane PANE --text TEXT`. This sends no prompt \
+         and does not wake the receiving agent. Avoid secrets in shell commands. Add \
+         `--pin` to keep it at the top.\n\
          To inspect the ACP agents and models this chat can switch to, run `{sheprd} chat switch`. \
          To switch this chat's agent/provider or model (for example `{sheprd} chat switch claude` \
          or `{sheprd} chat switch --model MODEL`), run `{sheprd} chat switch [AGENT] [--model MODEL]` \

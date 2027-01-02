@@ -23,6 +23,7 @@ fn a_greeting_from_before_revisions_reads_as_revision_zero() {
             reports: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
         }
     );
 }

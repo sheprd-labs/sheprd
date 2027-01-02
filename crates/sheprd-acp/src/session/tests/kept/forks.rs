@@ -198,6 +198,7 @@ fn replay_matches_a_repeated_prompt_across_the_batch_limit() {
         let dir = tempfile::tempdir().unwrap();
         let id = ThreadId::random();
         repeated_prompt_history(dir.path(), id);
+        let saved_tail = contents(dir.path(), &id).last_id();
         let (mut h, load) = loading(dir.path(), id);
         // The prompt or its first reply chunk used to trigger a premature write.
         let tool = |i| {
@@ -211,6 +212,8 @@ fn replay_matches_a_repeated_prompt_across_the_batch_limit() {
             json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"again"}}),
         );
         let display = h.transcript().entries.last().unwrap().id;
+        h.command(1, post_note());
+        assert_eq!(h.transcript().private_notes[0].after, saved_tail);
         if padding == 63 {
             // Tools still reach disk before the replay has completed.
             h.update(tool(63));
@@ -229,6 +232,11 @@ fn replay_matches_a_repeated_prompt_across_the_batch_limit() {
         h.agent_says("answer");
         h.respond(load, json!({}));
         let session = h.transcript().session.as_ref().unwrap();
+        let live = h.transcript();
+        let row = live.note_row(&live.private_notes[0]).unwrap();
+        assert!(
+            matches!(&live.entries[row].kind, EntryKind::Agent {text} if text == "later answer")
+        );
         let through = excerpt::saved_id(session, display);
         let fork = excerpt::load(dir.path(), id, through, Boundary::Prompt, str::to_owned).unwrap();
         assert_eq!(

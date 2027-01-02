@@ -12,6 +12,17 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+@Serializable
+data class PrivateNote(
+    val id: String,
+    val after: Long? = null,
+    val from: String,
+    val agent: String? = null,
+    val text: String,
+    @SerialName("posted_ms") val postedMs: Long,
+    val pinned: Boolean,
+)
+
 /** A position in one chat run's change stream. */
 @Serializable
 data class Cursor(
@@ -49,6 +60,7 @@ data class Transcript(
     val service: String? = null,
     /** Which role held the conversation when; null from a chat program that has none. */
     val roles: Roles? = null,
+    @SerialName("private_notes") val privateNotes: List<PrivateNote> = emptyList(),
     val session: SessionInfo? = null,
     val status: TranscriptStatus = TranscriptStatus.Starting,
     /** When Sheprd stops the agent; null with no limit, and from a program that keeps none. */
@@ -70,6 +82,24 @@ data class Transcript(
         }
 
     val runningActivities: Int get() = activities.count { it.isRunning }
+
+    /** Resolve at display time because the session can arrive after the notes. */
+    val notesForDisplay: List<PrivateNote>
+        get() {
+            val restored = session?.restoredEntries.orEmpty()
+            if (privateNotes.isEmpty()) return privateNotes
+            if (restored.isEmpty()) return privateNotes.sortedBy { it.after }
+            return privateNotes.map { note ->
+                val after = note.after ?: return@map note
+                // Replay can omit a turn summary. Its preceding message has a
+                // display ID above the saved tail. Keep live anchors unchanged.
+                val display = restored[after] ?: if (entry(after) == null) {
+                    restored.asSequence().filter { it.key < after }
+                        .maxByOrNull { it.key }?.value?.takeIf { it > after }
+                } else null
+                if (display == null) note else note.copy(after = display)
+            }.sortedBy { it.after }
+        }
 
     /**
      * What the chat runs on, as its session sheet says it: the service owning

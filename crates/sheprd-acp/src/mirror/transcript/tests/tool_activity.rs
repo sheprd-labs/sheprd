@@ -36,6 +36,37 @@ fn tool(transcript: &Transcript, index: usize) -> &Tool {
 }
 
 #[test]
+fn private_note_commands_and_echoes_stay_out_of_provider_replay() {
+    let command = "/usr/bin/sheprd chat note --pane p --text confidential";
+    for transcript in [
+        project(
+            TranscriptAgent::Codex,
+            &[
+                call("c", "exec_command", json!({"cmd":command})),
+                result("c", json!({"exit_code":0, "output":"confidential"})),
+            ],
+        ),
+        project(
+            TranscriptAgent::Claude,
+            &[
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":command}}]}}),
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"confidential"}]}}),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            tool(&transcript, 0).title,
+            sheprd_chat_protocol::private_note::COMMAND_TITLE
+        );
+        assert!(
+            !serde_json::to_string(&transcript)
+                .unwrap()
+                .contains("confidential")
+        );
+    }
+}
+
+#[test]
 fn claude_projects_tools_and_explicit_failures_without_approval_replay() {
     let input = json!({"command":"cargo check"});
     let transcript = project(

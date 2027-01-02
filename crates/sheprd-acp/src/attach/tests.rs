@@ -70,6 +70,7 @@ fn greet(writer: &mut Writer, version: u32, revision: u32, since: Option<Cursor>
             reports: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
         },
     )
     .unwrap();
@@ -141,6 +142,7 @@ fn the_phone_daemon_receives_what_it_asks_for_at_its_older_revision() {
             reports: true,
             roles: true,
             time_limits: true,
+            private_notes: false,
         },
     )
     .unwrap();

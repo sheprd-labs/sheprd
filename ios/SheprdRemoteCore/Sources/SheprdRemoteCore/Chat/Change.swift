@@ -38,11 +38,13 @@ public enum Change: Codable, Hashable, Sendable {
     case roles(Roles)
     /// The chat got a time limit, reached it, or has none any more.
     case timeLimit(TimeLimit?)
+    case privateNotes([PrivateNote])
 
     enum CodingKeys: String, CodingKey {
         case change, entry, id, text, before, status, permission, plan, modes, options, turn, queued, count
         case session, commands, usage, on, activity, harnesses, brief, draft, auth, roles, limit
         case pullRequest = "pull_request"
+        case notes
     }
 
     public init(from decoder: Decoder) throws {
@@ -74,6 +76,7 @@ public enum Change: Codable, Hashable, Sendable {
         case "auth": self = .auth(try c.decodeIfPresent(AuthPrompt.self, forKey: .auth))
         case "roles": self = .roles(try c.decode(Roles.self, forKey: .roles))
         case "time_limit": self = .timeLimit(try c.decodeIfPresent(TimeLimit.self, forKey: .limit))
+        case "private_notes": self = .privateNotes(try c.decode([PrivateNote].self, forKey: .notes))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .change, in: c, debugDescription: "unknown change \(other)")
         }
@@ -108,6 +111,9 @@ public enum Change: Codable, Hashable, Sendable {
         case let .brief(brief): try c.encode("brief", forKey: .change); try c.encode(brief, forKey: .brief)
         case let .draft(draft): try c.encode("draft", forKey: .change); try c.encode(draft, forKey: .draft)
         case let .auth(auth): try c.encode("auth", forKey: .change); try c.encode(auth, forKey: .auth)
+        case let .privateNotes(notes):
+            try c.encode("private_notes", forKey: .change)
+            try c.encode(notes, forKey: .notes)
         case let .roles(roles): try c.encode("roles", forKey: .change); try c.encode(roles, forKey: .roles)
         case let .timeLimit(limit): try c.encode("time_limit", forKey: .change); try c.encode(limit, forKey: .limit)
         }
@@ -189,6 +195,7 @@ extension Transcript {
         case let .auth(auth): self.auth = auth
         case let .roles(roles): self.roles = roles
         case let .timeLimit(limit): timeLimit = limit
+        case let .privateNotes(notes): privateNotes = notes
         }
     }
 }

@@ -57,7 +57,8 @@ pub const VERSION: u32 = 1;
 /// `Transcript::worktree_reviews`, `Change::WorktreeReviews`,
 /// `Command::UpsertWorktreeReview`, `Command::SetWorktreeReviewStatus`, and
 /// `Command::RemoveWorktreeReview`.
-pub const REVISION: u32 = 25;
+/// Revision 26 adds private notes, separate from chat entries.
+pub const REVISION: u32 = 26;
 
 /// The longest prompt a client may send, in bytes.
 pub const MAX_PROMPT_SIZE: usize = 256 * 1024;
@@ -149,6 +150,11 @@ pub enum ClientMessage {
         /// `Change::TimeLimit`), which a phone that asks counts down.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         time_limits: bool,
+        /// The phone bridge requests private notes at its older entry revision.
+        /// Client declarations select a view, not a security boundary between
+        /// programs running as the same local user.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_notes: bool,
         /// Maximum number of most-recent entries to send in an initial
         /// `ServerMessage::Snapshot`; 0 (the default) sends the full
         /// in-memory transcript.
@@ -385,6 +391,15 @@ pub enum Command {
     /// [`Rejection::Unsupported`].
     MessageWorker {
         message: Box<crate::WorkerMessage>,
+    },
+    /// A local agent leaves a note for the person. Never a prompt.
+    PostPrivateNote {
+        message: Box<crate::WorkerMessage>,
+        pinned: bool,
+    },
+    PinPrivateNote {
+        id: CommandId,
+        pinned: bool,
     },
     /// This chat's agent started the sender, which holds the connection for as
     /// long as it runs: when it ends, the agent is told the chat was closed.
@@ -738,6 +753,15 @@ impl DeliveryTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum Rejection {
+    #[error(
+        "a note needs visible text up to {} bytes",
+        crate::private_note::MAX_TEXT
+    )]
+    InvalidNote,
+    #[error("that private note is no longer available")]
+    UnknownNote,
+    #[error("the chat could not save the private note")]
+    NoteStorage,
     #[error("the prompt is empty")]
     EmptyPrompt,
     #[error("the prompt is longer than the program accepts")]

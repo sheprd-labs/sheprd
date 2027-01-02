@@ -146,3 +146,6 @@ error-chat-card-too-many-fields = неверная интерактивная к
 error-chat-visual-thumbnail = Предпросмотр файла недоступен.
 
 error-chat-rejection-watch-busy = чат занят, поэтому обновление отслеживания не отправлено
+error-chat-rejection-invalid-note = Введите видимый текст длиной до 2048 байт
+error-chat-rejection-unknown-note = Эта заметка больше недоступна
+error-chat-rejection-note-storage = Не удалось сохранить заметку

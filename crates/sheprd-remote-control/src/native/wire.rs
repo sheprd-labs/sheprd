@@ -56,6 +56,9 @@ pub(crate) enum ClientMessage {
         /// sent as the attached-client count, which earlier apps decode.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         time_limits: bool,
+        /// For chat subscriptions, read owner-only note updates.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_notes: bool,
         /// For `chat` on screen: the phone reads `chat_rail`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rail: bool,

@@ -246,6 +246,7 @@ impl View {
                     Change::Asleep { on: true }
                         | Change::Clients { .. }
                         | Change::IdleSleep { .. }
+                        | Change::PrivateNotes { .. }
                         | Change::RailPanelRemove { .. }
                         | Change::RailPanelUpsert { .. }
                         | Change::ReportsTo { .. }

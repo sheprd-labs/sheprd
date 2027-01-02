@@ -198,6 +198,7 @@ fun ChatScreen(
     }
     var showMove by remember(key) { mutableStateOf(false) }
     var showSessionSheet by remember { mutableStateOf(false) }
+    val notePins by fleet.notePins.states.collectAsState()
     // The agent picked while this chat's agent answered, switched to once that turn ends.
     val nextAgents by fleet.agentPicks.next.collectAsState()
     var showActivityPanel by remember { mutableStateOf(false) }
@@ -432,7 +433,7 @@ fun ChatScreen(
     val openedRuns = remember(key) { mutableStateOf(emptySet<Long>()) }
     val flatItems = rememberChatRows(
         fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id,
-        headerCount, openedRuns, transcript?.session, transcript?.roles,
+        headerCount, openedRuns, transcript?.session, transcript?.roles, transcript?.notesForDisplay.orEmpty(),
     )
 
     // Components whose message went stop; "prompts only" hides them without ending them.
@@ -539,6 +540,9 @@ fun ChatScreen(
                 ),
                 pinnedActionCount = (if (hasActivityPanel) 1 else 0) + 1,
                 belowBar = {
+                    transcript?.privateNotes?.firstOrNull { it.pinned }?.let {
+                        PrivateNoteRow(it, key, fleet, onOpenRoute, transcript.readOnly, notePins[key], banner = true)
+                    }
                     meta.origin?.let { parent ->
                         val name = parent.title.ifBlank { parent.agent ?: "Chat" }
                         TextButton(onClick = { onOpenRoute(AgentRoute.Chat(PaneKey(key.device, parent.pane), name)) }) {
@@ -694,6 +698,7 @@ fun ChatScreen(
                                         openedPicture = row.picture.entryId
                                     }
 
+                                    is ChatListItem.Note -> PrivateNoteRow(row.note, key, fleet, onOpenRoute, transcript.readOnly, notePins[key])
                                     is ChatListItem.NoticeRow -> ChatNotice(row.text)
 
                                     is ChatListItem.TurnFooter -> {

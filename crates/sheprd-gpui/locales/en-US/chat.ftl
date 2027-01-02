@@ -576,3 +576,10 @@ chat-queue-held-note = held until you send it
 
 chat-copy-link = Copy chat link
 chat-copy-link-done = Chat link copied
+
+chat-private-note = Note for you only
+chat-note-from = From { $name }
+chat-note-agent = Agent
+chat-note-pin = Pin
+chat-note-unpin = Unpin
+chat-note-saving = Saving…

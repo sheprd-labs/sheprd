@@ -355,6 +355,28 @@ fn a_returning_agent_hears_that_its_role_ended_while_it_was_away() {
 }
 
 #[test]
+fn private_note_stays_on_screen_and_out_of_handoff_and_prompt() {
+    let mut h = choosing();
+    let secret = "The parent fixed all three findings";
+    h.command(
+        1,
+        Command::PostPrivateNote {
+            message: Box::new(sheprd_chat_protocol::WorkerMessage {
+                from: sheprd_chat_protocol::EndpointId::random(),
+                thread: None,
+                agent: None,
+                text: secret.into(),
+            }),
+            pinned: true,
+        },
+    );
+    let codex = handed_to_codex(&mut h);
+    let (_, blocks) = sent_prompt(&mut h, &codex, "Continue");
+    assert!(blocks.iter().all(|block| !block.contains(secret)));
+    assert_eq!(h.transcript().private_notes[0].text, secret);
+}
+
+#[test]
 fn a_new_agent_learns_which_request_was_withdrawn_even_after_a_successful_turn() {
     use sheprd_chat_protocol::Automatic;
     let update = format!(

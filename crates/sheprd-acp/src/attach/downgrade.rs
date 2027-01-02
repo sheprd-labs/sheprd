@@ -64,6 +64,8 @@ const ONCE: u32 = 23;
 const TIME_LIMIT: u32 = 24;
 /// The revision that added worktree-scoped agent review reports.
 const WORKTREE_REVIEWS: u32 = 25;
+/// The first desktop revision that can display and pin private notes.
+pub(super) const PRIVATE_NOTES: u32 = 26;
 
 #[derive(Debug)]
 pub(crate) struct Downgrade {
@@ -80,6 +82,7 @@ pub(crate) struct Downgrade {
     pub(super) reports: bool,
     pub(super) roles: bool,
     pub(super) time_limits: bool,
+    pub(super) private_notes: bool,
     revision: u32,
     /// The client asked for pull requests only read whatever its revision.
     viewed: bool,
@@ -96,6 +99,7 @@ impl Downgrade {
             reports: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
             revision,
             viewed: viewed || revision >= VIEWED,
         }
@@ -119,9 +123,22 @@ impl Downgrade {
     /// `message` as the client can read it, or `None` when it cannot be put
     /// so, which ends the connection; the client then reconnects for a
     /// snapshot.
-    pub(crate) fn message(&mut self, message: ServerMessage) -> Option<ServerMessage> {
+    pub(crate) fn message(&mut self, mut message: ServerMessage) -> Option<ServerMessage> {
         if !self.lazy_media && matches!(message, ServerMessage::Media { .. }) {
             return None;
+        }
+        // Scrub every path, including a current CLI client resuming its cursor.
+        // Such clients can apply empty notes even without a prior client count.
+        if !self.private_notes {
+            match &mut message {
+                ServerMessage::Snapshot { transcript, .. } => transcript.private_notes.clear(),
+                ServerMessage::DeltaSnapshot(delta) => delta.meta.private_notes.clear(),
+                ServerMessage::Change {
+                    change: Change::PrivateNotes { notes },
+                    ..
+                } => notes.clear(),
+                _ => {}
+            }
         }
         if self.current() {
             return Some(message);
@@ -204,6 +221,7 @@ impl Downgrade {
                     change @ Change::ReportsTo { .. } if self.reports => change,
                     change @ Change::Roles { .. } if self.roles => change,
                     change @ Change::TimeLimit { .. } if self.time_limits => change,
+                    change @ Change::PrivateNotes { .. } if self.private_notes => change,
                     change if self.revision < since(&change) => Change::Clients {
                         count: self.clients?,
                     },
@@ -292,6 +310,7 @@ fn since(change: &Change) -> u32 {
         Change::Roles { .. } => ROLES,
         Change::TimeLimit { .. } => TIME_LIMIT,
         Change::WorktreeReviews { .. } => WORKTREE_REVIEWS,
+        Change::PrivateNotes { .. } => PRIVATE_NOTES,
         _ => 0,
     }
 }

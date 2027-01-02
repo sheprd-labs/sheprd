@@ -214,16 +214,17 @@ internal fun rememberChatRows(
     openedRuns: MutableState<Set<Long>>,
     session: SessionInfo?,
     roles: Roles? = null,
+    notes: List<org.sheprd.model.PrivateNote> = emptyList(),
 ): List<ChatListItem> {
     // Split turns and parse Markdown blocks off the UI thread so streaming multi-MB transcripts
     // never block frames, and flatten into per-block LazyColumn items for silky 120Hz scrolling.
     val rendered by produceState(
-        RenderedRows(), key, displayed, promptsOnly, oldest, openedRuns.value, roles, session?.restoredEntries,
+        RenderedRows(), key, displayed, promptsOnly, oldest, openedRuns.value, roles, notes, session?.restoredEntries,
     ) {
         val opened = openedRuns.value
         val jump = fleet.parentJump
         value = withContext(Dispatchers.Default) {
-            val rows = flattenChatTurns(displayed, promptsOnly, opened, roles) { AutomaticUpdates.of(it.text)?.digest }
+            val rows = flattenChatTurns(displayed, promptsOnly, opened, roles, notes) { AutomaticUpdates.of(it.text)?.digest }
             RenderedRows(rows, oldest, jump, jump?.target(key, session, rows))
         }
     }

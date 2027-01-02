@@ -33,6 +33,7 @@ mod outbox;
 mod picks;
 mod pictures;
 mod pod;
+mod private_notes;
 mod prs_ready;
 mod pull_requests;
 mod rail_panels;
@@ -469,7 +470,8 @@ impl<R: FnMut(Update)> Session<R> {
         role::seed(&mut transcript, &mut told);
         let mut last = transcript.last_entry_id();
         let (keep, thread_lock) = opened
-            .map(|opened| {
+            .map(|mut opened| {
+                private_notes::restore(&mut transcript, &mut opened);
                 if let Some(seen) = opened.thread.unheard_after {
                     thread.rejoin(seen);
                 }

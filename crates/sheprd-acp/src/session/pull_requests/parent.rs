@@ -119,6 +119,7 @@ pub(crate) fn ask(
         reports: false,
         roles: false,
         time_limits: false,
+        private_notes: false,
     };
     let command = ClientMessage::Command { command, id };
     write_frame(&mut writer, &hello).map_err(std::io::Error::other)?;

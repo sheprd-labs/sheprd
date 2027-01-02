@@ -10,5 +10,6 @@
   "auth": true,
   "roles": true,
   "time_limits": true,
+  "private_notes": true,
   "rail": true
 }

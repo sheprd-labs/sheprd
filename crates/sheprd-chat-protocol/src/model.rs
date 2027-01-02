@@ -12,6 +12,7 @@ mod handed_over;
 mod pull_request;
 mod question;
 mod question_answers;
+mod session;
 mod standing;
 mod tool_command;
 pub use activity::{
@@ -22,6 +23,7 @@ pub use handed_over::HandedOver;
 pub use pull_request::{MAX_PULL_REQUESTS, PullRequest, PullRequestAction};
 pub use question::{MAX_ANSWER_TEXT, MAX_QUESTION_CHOICES, Question, QuestionOption};
 pub use question_answers::{MAX_QUESTION_ANSWERS, MAX_QUESTION_TEXT, valid_question_answers};
+pub use session::SessionInfo;
 pub use standing::Standing;
 pub use tool_command::BACKGROUND_ROW;
 
@@ -153,6 +155,13 @@ pub struct Transcript {
     /// Agent-authored panels shown in the chat right sidebar (revision 10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rail_panels: Vec<crate::RailPanel>,
+    /// Owner-only annotations, separate from conversation entries.
+    #[serde(
+        default,
+        deserialize_with = "crate::private_note::decode",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub private_notes: Vec<crate::PrivateNote>,
     /// Worktree-scoped panels shared across every chat in this worktree (revision 11).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_rail_panels: Vec<crate::WorktreeRailPanel>,
@@ -661,59 +670,6 @@ pub struct Queued {
 /// the prompt carried.
 pub const ATTACHED: &str = "\u{1f4ce} ";
 
-/// Reads [`SessionInfo::restored_entries`]. JSON writes the map's keys as
-/// text, and serde reads text keys as numbers only when it reads the map
-/// straight from JSON. Inside an internally tagged message, such as
-/// `ServerMessage::Snapshot`, serde first buffers the frame and then rejects
-/// the key `"1"` as a number, so this reads each key from a number or text.
-fn restored_entries<'de, D>(
-    deserializer: D,
-) -> Result<std::collections::BTreeMap<EntryId, EntryId>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    struct Key(EntryId);
-
-    impl<'de> Deserialize<'de> for Key {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct Visitor;
-
-            impl serde::de::Visitor<'_> for Visitor {
-                type Value = Key;
-
-                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    f.write_str("an entry ID as a number or as its decimal digits")
-                }
-
-                fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Key, E> {
-                    Ok(Key(EntryId(value)))
-                }
-
-                fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Key, E> {
-                    // Only the digits a number serializes to: "01" or "+1"
-                    // would otherwise replace the mapping of key 1.
-                    let canonical = value.bytes().all(|byte| byte.is_ascii_digit())
-                        && (value == "0" || !value.starts_with('0'));
-                    canonical
-                        .then(|| value.parse().ok())
-                        .flatten()
-                        .map(|id| Key(EntryId(id)))
-                        .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(value), &self))
-                }
-            }
-
-            deserializer.deserialize_any(Visitor)
-        }
-    }
-
-    let map: std::collections::BTreeMap<Key, EntryId> = Deserialize::deserialize(deserializer)?;
-    Ok(map
-        .into_iter()
-        .map(|(Key(saved), live)| (saved, live))
-        .collect())
-}
-
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -740,31 +696,6 @@ impl Attachment {
             .find(|part| !part.is_empty())
             .unwrap_or(&self.path)
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SessionInfo {
-    /// Saved thread IDs to live transcript IDs for entries replayed at startup.
-    /// Entries created in this session keep their own IDs.
-    #[serde(
-        default,
-        deserialize_with = "restored_entries",
-        skip_serializing_if = "std::collections::BTreeMap::is_empty"
-    )]
-    pub restored_entries: std::collections::BTreeMap<EntryId, EntryId>,
-    /// The agent accepts a queued message inside its running turn.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub can_steer: bool,
-    /// The notice that closes the conversation a continued session brought
-    /// with it, such as a terminal agent's moved into this chat: entries up
-    /// to it came before this chat, and a client may fold them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub continued: Option<EntryId>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    pub id: String,
-    #[serde(default)]
-    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -139,6 +139,23 @@ fn only_explicit_text_crosses_the_boundary() {
 }
 
 #[test]
+fn sharing_tools_omits_private_note_commands_even_from_old_transcripts() {
+    let mut f = Fixture::new();
+    let mut command = tool("confidential output");
+    if let EntryKind::Tool(call) = &mut command {
+        call.title = "`/usr/bin/sheprd chat note --pane p --text confidential`".into();
+    }
+    f.push(1, command);
+    f.push(2, tool("sheprd chat note --pane p --text confidential"));
+    f.push(3, tool("public output"));
+    let (_, guest) = f.share(History::All, Content { tools: true });
+    let (_, transcript) = snapshot(f.read(&guest, None, 0).unwrap());
+    let bytes = serde_json::to_string(&transcript).unwrap();
+    assert!(bytes.contains("public output"));
+    assert!(!bytes.contains("confidential"));
+}
+
+#[test]
 fn tools_require_opt_in_and_never_carry_local_file_or_terminal_handles() {
     let mut f = Fixture::new();
     let mut kind = tool("visible tool output");
@@ -363,4 +380,36 @@ fn all_projections_hide_diagnostics_and_restart_flags() {
         assert_eq!(preview(&source, None, content).unwrap().status, expected);
         assert_eq!(static_snapshot(&source, content).unwrap().status, expected);
     }
+}
+
+#[test]
+fn private_notes_never_appear_in_shared_chats() {
+    use crate::projection::{preview, shared, static_snapshot};
+    let source = Transcript {
+        private_notes: vec![sheprd_chat_protocol::PrivateNote {
+            id: sheprd_chat_protocol::CommandId::random(),
+            from: sheprd_chat_protocol::EndpointId::random().chat_target(),
+            thread: None,
+            agent: None,
+            after: None,
+            posted_ms: 42,
+            text: "All findings fixed".into(),
+            pinned: true,
+        }],
+        ..Transcript::default()
+    };
+    let content = Content::default();
+    assert!(shared(&source, None, content).private_notes.is_empty());
+    assert!(
+        preview(&source, None, content)
+            .unwrap()
+            .private_notes
+            .is_empty()
+    );
+    assert!(
+        static_snapshot(&source, content)
+            .unwrap()
+            .private_notes
+            .is_empty()
+    );
 }

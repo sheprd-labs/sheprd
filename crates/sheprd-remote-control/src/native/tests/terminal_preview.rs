@@ -20,6 +20,7 @@ async fn home_sends_a_terminal_agents_preview_when_it_is_read() {
             auth: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
             rail: false,
             changes: false,
             view: View::Home,

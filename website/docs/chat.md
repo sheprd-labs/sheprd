@@ -94,6 +94,20 @@ ANTHROPIC_BASE_URL = "https://llm.example.com"
 
 > **Note.** These values are stored in plain text. Keep tokens in your shell or the agent's own sign-in.
 
+## Private notes
+
+An agent can leave you a note in a live chat on the same computer. For example, after fixing a reviewer's findings, the original agent can run
+
+```sh
+sheprd chat note --pane core:t7 --text "All findings fixed."
+```
+
+The note appears beside the conversation in your native chat. Open its source to return to the sending chat while it is available. Add `--pin` to show a banner at the top. Unpinning leaves the note in place. Each chat keeps the latest 32 notes, preserving the pinned one. Chats with a saved thread keep them on that computer when reopened.
+
+Notes are plain text. They stay out of the receiving agent's prompts, handoffs, and shared chat views. Posting a note never wakes an agent or queues work. Use `chat message` to give a worker another task.
+
+Sheprd shows notes in your desktop app and on paired phones. The computer account is the trust boundary. Programs running as you can access the chat socket and saved notes. The sending agent and its provider can retain commands, and command arguments may appear in process listings. Keep secrets out of notes.
+
 ## Starting a chat
 
 - **From a group's menu.** A group's **…** menu lists **New Chat** with one row per agent. A row opens a tab named after the agent in the focused workspace, in the focused pane's folder.

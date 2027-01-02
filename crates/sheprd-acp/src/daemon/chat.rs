@@ -544,6 +544,7 @@ impl ChatWorkerHandle {
             reports: false,
             roles: false,
             time_limits: false,
+            private_notes: false,
             initial_tail: 64,
             lazy_media: false,
         };
