@@ -31,8 +31,9 @@ impl Rate {
 
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
-    /// Thousandths of a token, so slow refills are not rounded away.
-    milli: u64,
+    /// One token costs MINUTE_MS units. Each millisecond earns exactly
+    /// per_minute units, even across frequent denied requests.
+    credit: u64,
     updated_ms: u64,
 }
 
@@ -80,13 +81,13 @@ impl<K: Eq + Hash> Limiter<K> {
     #[must_use]
     pub fn peek(&self, key: &K, now_ms: u64) -> Outcome {
         match self.buckets.get(key) {
-            Some(bucket) if refilled(*bucket, self.rate, now_ms) < 1000 => Outcome::Limited,
+            Some(bucket) if refilled(*bucket, self.rate, now_ms) < MINUTE_MS => Outcome::Limited,
             Some(_) => Outcome::Allowed,
             // Full only if no slot would come free: `check` would drop the
             // buckets that refilled first.
             None if self.buckets.len() >= self.max_keys
                 && self.buckets.values().all(|bucket| {
-                    refilled(*bucket, self.rate, now_ms) < u64::from(self.rate.burst) * 1000
+                    refilled(*bucket, self.rate, now_ms) < u64::from(self.rate.burst) * MINUTE_MS
                 }) =>
             {
                 Outcome::Full
@@ -102,7 +103,7 @@ impl<K: Eq + Hash> Limiter<K> {
     /// would stop refills.
     pub fn check(&mut self, key: K, now_ms: u64) -> Outcome {
         let rate = self.rate;
-        let full = u64::from(rate.burst) * 1000;
+        let full = u64::from(rate.burst) * MINUTE_MS;
         if self.buckets.len() >= self.max_keys && !self.buckets.contains_key(&key) {
             self.buckets
                 .retain(|_, bucket| refilled(*bucket, rate, now_ms) < full);
@@ -111,15 +112,15 @@ impl<K: Eq + Hash> Limiter<K> {
             }
         }
         let bucket = self.buckets.entry(key).or_insert(Bucket {
-            milli: full,
+            credit: full,
             updated_ms: now_ms,
         });
-        bucket.milli = refilled(*bucket, rate, now_ms);
-        bucket.updated_ms = now_ms;
-        if bucket.milli < 1000 {
+        bucket.credit = refilled(*bucket, rate, now_ms);
+        bucket.updated_ms = bucket.updated_ms.max(now_ms);
+        if bucket.credit < MINUTE_MS {
             return Outcome::Limited;
         }
-        bucket.milli -= 1000;
+        bucket.credit -= MINUTE_MS;
         Outcome::Allowed
     }
 }
@@ -127,26 +128,23 @@ impl<K: Eq + Hash> Limiter<K> {
 /// `bucket`'s level at `now_ms`. A clock that went back adds nothing.
 fn refilled(bucket: Bucket, rate: Rate, now_ms: u64) -> u64 {
     let elapsed = now_ms.saturating_sub(bucket.updated_ms);
-    let gained = elapsed
-        .saturating_mul(u64::from(rate.per_minute))
-        .saturating_mul(1000)
-        / MINUTE_MS;
+    let gained = elapsed.saturating_mul(u64::from(rate.per_minute));
     bucket
-        .milli
+        .credit
         .saturating_add(gained)
-        .min(u64::from(rate.burst) * 1000)
+        .min(u64::from(rate.burst) * MINUTE_MS)
 }
 
 #[test]
 fn extreme_rate_refills_to_the_burst_without_overflow() {
     let rate = Rate::per_minute(u32::MAX);
     let empty = Bucket {
-        milli: 0,
+        credit: 0,
         updated_ms: 0,
     };
     assert_eq!(
         refilled(empty, rate, u64::MAX),
-        u64::from(rate.burst) * 1000
+        u64::from(rate.burst) * MINUTE_MS
     );
 }
 
@@ -172,5 +170,40 @@ pub fn wide_key(address: IpAddr) -> IpAddr {
         IpAddr::V6(address) => {
             IpAddr::V6(Ipv6Addr::from(u128::from(address) & !((1u128 << 80) - 1)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ops::limit::{Limiter, Rate};
+
+    #[test]
+    fn reconnect_burst_keeps_partial_credit_through_denials() {
+        for (per_minute, burst, interval) in [(30, 7, 2000), (60, 15, 1000), (120, 30, 500)] {
+            let mut limiter = Limiter::new(Rate::per_minute(per_minute));
+            for _ in 0..burst {
+                assert!(limiter.allow(1, 0));
+            }
+            assert!(limiter.allow(2, 0));
+            for ms in 0..interval {
+                assert!(!limiter.allow(1, ms));
+            }
+            assert!(limiter.allow(1, interval));
+            assert!(!limiter.allow(1, interval));
+        }
+    }
+
+    #[test]
+    fn reconnect_burst_caps_credit_and_never_refills_twice_after_clock_regression() {
+        let mut limiter = Limiter::new(Rate {
+            per_minute: 7,
+            burst: 1,
+        });
+        assert!(limiter.allow(1, 100));
+        assert!(!limiter.allow(1, 0));
+        assert!(!limiter.allow(1, 8671));
+        assert!(limiter.allow(1, 8672));
+        assert!(limiter.allow(1, u64::MAX));
+        assert!(!limiter.allow(1, u64::MAX));
     }
 }

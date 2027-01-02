@@ -261,6 +261,7 @@ async fn a_shared_address_can_grow_without_spending_the_relays_budget() {
         r#"relay_capacity{resource="buffered_bytes_per_block"} 134217728"#,
         r#"relay_buffer_refusals_total{scope="total"} 1"#,
         r#"relay_buffer_refusals_total{scope="address"} 1"#,
+        r#"relay_buffer_refusals_by_stage_total{scope="address",stage="connection"} 1"#,
         r#"relay_buffer_refusals_total{scope="block"} 1"#,
         r#"relay_refusals_total{reason="buffer_full"} 3"#,
     ] {
@@ -293,6 +294,12 @@ async fn a_relay_out_of_buffer_budget_takes_no_more_connections_or_sessions() {
     assert_eq!(status, Status::Busy);
     // One connection, one outgoing dial and one incoming stream.
     let text = relay.hub.exposition();
+    for (stage, expected) in [("connection", 1), ("stream", 0), ("dial", 1), ("accept", 1)] {
+        let sample = format!(
+            r#"relay_buffer_refusals_by_stage_total{{scope="total",stage="{stage}"}} {expected}"#
+        );
+        assert!(text.lines().any(|line| line == sample), "missing {sample}");
+    }
     assert!(
         text.lines()
             .any(|line| line == r#"relay_buffer_refusals_total{scope="total"} 3"#)

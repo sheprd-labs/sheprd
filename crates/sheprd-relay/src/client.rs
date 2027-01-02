@@ -18,10 +18,12 @@ use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use std::{net::SocketAddr, sync::Arc};
 
 mod reach;
+mod reconnect;
 pub use reach::{
     Reached, fetch_info, first_reachable, reach, reach_listen, reach_listen_info,
     reach_listen_or_socket, reach_pinned, reach_share, reach_with_info,
 };
+pub use reconnect::reconnect_delay;
 
 /// Why reaching a relay, or a step on it, failed.
 #[derive(Debug, thiserror::Error)]
