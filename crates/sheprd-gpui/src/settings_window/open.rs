@@ -27,6 +27,15 @@ pub(crate) fn open_chat(source: WeakEntity<SheprdWindow>, cx: &mut App) {
     );
 }
 
+/// Opens Settings at Plugins.
+pub(crate) fn open_plugins(source: WeakEntity<SheprdWindow>, cx: &mut App) {
+    open(source, cx);
+    once_open(
+        |view, window, cx| view.select_section(Section::Plugins, window, cx),
+        cx,
+    );
+}
+
 /// Opens Settings for `place`, or switches the open window to it.
 pub(crate) fn open_place(source: WeakEntity<SheprdWindow>, place: Place, cx: &mut App) {
     cx.defer(move |cx| open_now(source, place, cx));
@@ -158,6 +167,7 @@ pub(super) fn show(
             view.restore_search(search, cx);
         }
         view.sync_places(cx);
+        view.focus_search(window, cx);
     });
 }
 
@@ -181,8 +191,7 @@ fn attach(
         weak.update(cx, |view, cx| view.should_close(window, cx))
             .unwrap_or(true)
     });
-    let focus = model.read(cx).focus.clone();
-    window.focus(&focus, cx);
+    model.update(cx, |view, cx| view.focus_search(window, cx));
     cx.default_global::<SettingsWindowHandle>().model = Some(model.downgrade());
 }
 
@@ -197,6 +206,7 @@ fn open_settled(
             .update(cx, |view, window, cx| {
                 view.retarget_source(source.clone(), cx);
                 view.request_place(place.clone(), view.section, true, window, cx);
+                view.focus_search(window, cx);
                 window.activate_window();
             })
             .is_ok()

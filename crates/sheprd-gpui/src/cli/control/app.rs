@@ -50,6 +50,7 @@ pub enum UiCommand {
     /// The coordinator group to show; none is every group.
     AgentGroup(Option<String>),
     /// The welcome tour, at its first chapter or the one named.
+    Agents,
     Tour(Option<crate::tour::Chapter>),
 }
 
@@ -174,6 +175,7 @@ pub(super) fn ui(args: &mut Args) -> Result<UiCommand, CliError> {
                     .ok_or(CliError::InvalidValue(PANELS))?,
             )
         }
+        Some("agents") => UiCommand::Agents,
         Some("tour") => UiCommand::Tour(
             args.optional_text()?
                 .map(|name| {

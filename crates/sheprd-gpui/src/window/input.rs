@@ -329,7 +329,7 @@ impl SheprdWindow {
         // An open status bar list takes Escape, whatever holds the keyboard.
         if event.keystroke.key == "escape"
             && event.keystroke.modifiers == gpui::Modifiers::default()
-            && (self.close_suggestions(cx) || self.close_status_shelf(cx))
+            && (self.close_suggestions(cx) || self.close_squares(cx) || self.close_status_shelf(cx))
         {
             cx.stop_propagation();
             window.prevent_default();

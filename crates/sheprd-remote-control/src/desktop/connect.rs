@@ -12,31 +12,50 @@ use sheprd_relay::{Endpoint, RouteId, client};
 use std::{collections::HashMap, path::Path, pin::Pin, sync::Arc, task::Poll, time::Duration};
 use tokio::{io::join, sync::Mutex};
 
+type Opening = tokio::sync::OnceCell<Result<quinn::Connection, Arc<client::Error>>>;
+
 /// Warm QUIC connections keyed by relay endpoint string, shared across
 /// `relay-connect` sessions handled by the local broker so each new SSH login
 /// opens a stream on an existing QUIC connection instead of running a cold
 /// DNS/QUIC/TLS handshake.
 #[derive(Clone, Default)]
 pub(crate) struct Pool {
-    connections: Arc<Mutex<HashMap<String, quinn::Connection>>>,
+    connections: Arc<Mutex<HashMap<String, Arc<Opening>>>>,
 }
 
 impl Pool {
-    /// A live QUIC connection to `endpoint`, reusing a cached one when still open.
-    /// Returns `(connection, reused)`.
-    async fn reach(&self, endpoint: &Endpoint) -> Result<(quinn::Connection, bool), client::Error> {
+    /// Concurrent callers share discovery and the handshake, including its
+    /// failure. Cancelling the opener lets another waiter take over.
+    async fn reach(
+        &self,
+        endpoint: &Endpoint,
+    ) -> Result<(quinn::Connection, bool), Arc<client::Error>> {
         let key = endpoint.to_string();
-        if let Some(connection) = self.connections.lock().await.get(&key).cloned()
-            && connection.close_reason().is_none()
-        {
-            return Ok((connection, true));
+        let opening = {
+            let mut connections = self.connections.lock().await;
+            let slot = connections.entry(key).or_default();
+            if let Some(Ok(connection)) = slot.get() {
+                if connection.close_reason().is_none() {
+                    return Ok((connection.clone(), true));
+                }
+                *slot = Arc::default();
+            }
+            Arc::clone(slot)
+        };
+        let result = opening
+            .get_or_init(|| async { client::reach(endpoint).await.map_err(Arc::new) })
+            .await;
+        if result.is_err() {
+            let key = endpoint.to_string();
+            let mut connections = self.connections.lock().await;
+            if connections
+                .get(&key)
+                .is_some_and(|slot| Arc::ptr_eq(slot, &opening))
+            {
+                connections.remove(&key);
+            }
         }
-        let connection = client::reach(endpoint).await?;
-        self.connections
-            .lock()
-            .await
-            .insert(key, connection.clone());
-        Ok((connection, false))
+        result.clone().map(|connection| (connection, false))
     }
 
     /// Drops `stale` from the cache if it is still the cached connection.
@@ -45,6 +64,7 @@ impl Pool {
         let mut guard = self.connections.lock().await;
         if guard
             .get(&key)
+            .and_then(|opening| opening.get()?.as_ref().ok())
             .is_some_and(|cached| cached.stable_id() == stale.stable_id())
         {
             guard.remove(&key);
@@ -309,7 +329,7 @@ fn stagger(relays: &[String], first: Option<&str>) -> Duration {
 #[derive(Debug)]
 enum Failed {
     /// The relay refused, or could not be reached.
-    Relay(client::Error),
+    Relay(Arc<client::Error>),
     /// Reaching and dialing it took longer than [`ATTEMPT`].
     TimedOut,
     /// The tunnel through it failed.
@@ -362,14 +382,14 @@ async fn attempt(
                         if connection_lost(&connection, &error) {
                             pool.evict(endpoint, &connection).await;
                         }
-                        Err(error)
+                        Err(error.into())
                     }
                 }
             }
             None => {
                 let connection = client::reach(endpoint).await?;
                 let halves = dial(&connection, route, &keys.dial).await?;
-                Ok::<_, client::Error>((connection, halves))
+                Ok::<_, Arc<client::Error>>((connection, halves))
             }
         }
     };
@@ -389,7 +409,7 @@ async fn attempt(
     .unwrap_or(Err(sheprd_tunnel::Error::Closed));
     match relay_result(connection.close_reason(), tunnel.map_err(Error::Tunnel)) {
         Ok(tunnel) => Ok((connection, tunnel)),
-        Err(Error::RelayBanned(ban)) => Err(Failed::Relay(client::Error::Banned(ban))),
+        Err(Error::RelayBanned(ban)) => Err(Failed::Relay(client::Error::Banned(ban).into())),
         Err(error) => Err(Failed::Other(error)),
     }
 }
@@ -509,6 +529,88 @@ mod tests {
     use sheprd_relay::{Limits, Options as RelayOptions, RouteId, client, wire::Status};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[tokio::test]
+    async fn reconnect_burst_shares_one_handshake_even_after_a_disconnect() {
+        use crate::desktop::connect::Pool;
+        use sheprd_relay::Endpoint;
+
+        let (http, _, _) = crate::relay::tests::relay().await;
+        let endpoint = Endpoint::parse(&format!("http://{http}")).unwrap();
+        let pool = Pool::default();
+        let burst = || async {
+            let mut tasks = tokio::task::JoinSet::new();
+            for _ in 0..20 {
+                let pool = pool.clone();
+                let endpoint = endpoint.clone();
+                tasks.spawn(async move { pool.reach(&endpoint).await.unwrap().0 });
+            }
+            let first = tasks.join_next().await.unwrap().unwrap();
+            while let Some(other) = tasks.join_next().await {
+                assert_eq!(other.unwrap().stable_id(), first.stable_id());
+            }
+            first
+        };
+        let stale = burst().await;
+        stale.close(0u32.into(), b"");
+        let fresh = burst().await;
+        assert_ne!(fresh.stable_id(), stale.stable_id());
+        pool.evict(&endpoint, &stale).await;
+        let (cached, reused) = pool.reach(&endpoint).await.unwrap();
+        assert!(reused);
+        assert_eq!(cached.stable_id(), fresh.stable_id());
+    }
+
+    #[tokio::test]
+    async fn reconnect_burst_shares_failure_and_allows_an_independent_retry() {
+        use crate::desktop::connect::Pool;
+        use sheprd_relay::Endpoint;
+        use std::sync::Arc;
+
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint =
+            Endpoint::parse(&format!("http://{}", socket.local_addr().unwrap())).unwrap();
+        let pool = Pool::default();
+        let close = || async {
+            drop(socket.accept().await.unwrap());
+        };
+        let (a, b, ()) = tokio::join!(pool.reach(&endpoint), pool.reach(&endpoint), close());
+        assert!(Arc::ptr_eq(&a.unwrap_err(), &b.unwrap_err()));
+        let (retry, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(pool.reach(&endpoint), close())
+        })
+        .await
+        .unwrap();
+        assert!(retry.is_err());
+    }
+
+    #[tokio::test]
+    async fn reconnect_burst_cancelling_discovery_leaves_other_relays_available() {
+        use crate::desktop::connect::Pool;
+        use sheprd_relay::Endpoint;
+
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled = Endpoint::parse(&format!("http://{}", socket.local_addr().unwrap())).unwrap();
+        let (http, _, _) = crate::relay::tests::relay().await;
+        let healthy = Endpoint::parse(&format!("http://{http}")).unwrap();
+        let pool = Pool::default();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut first = Box::pin(pool.reach(&stalled));
+            let (held, _) = tokio::select! {
+                accepted = socket.accept() => accepted.unwrap(),
+                _ = &mut first => panic!("discovery finished before the server answered"),
+            };
+            assert!(pool.reach(&healthy).await.is_ok());
+            drop(first);
+            drop(held);
+            let (retry, ()) = tokio::join!(pool.reach(&stalled), async {
+                drop(socket.accept().await.unwrap());
+            });
+            assert!(retry.is_err());
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn relay_ban_survives_tunnel_failure_and_clean_eof() {
@@ -688,9 +790,10 @@ mod tests {
         assert!(matches!(unreached(Error::NoRelays, 0), Error::NoRelays));
 
         let mut failure = Error::NoRelays;
-        Failed::Relay(client::Error::Banned(Default::default())).record(&mut failure, &first);
+        Failed::Relay(client::Error::Banned(Default::default()).into())
+            .record(&mut failure, &first);
         Failed::Other(Error::Tunnel(sheprd_tunnel::Error::Closed)).record(&mut failure, &second);
-        Failed::Relay(client::Error::Refused(Status::Offline)).record(&mut failure, &second);
+        Failed::Relay(client::Error::Refused(Status::Offline).into()).record(&mut failure, &second);
         Failed::TimedOut.record(&mut failure, &second);
         let failure = unreached(failure, 2);
         assert!(failure.ban().is_some());

@@ -1,0 +1,6 @@
+# The plugins Sheprd ships. One in `plugins_on` runs from here until the user
+# turns it off, and changes with the app. See docs/plugins.md.
+[app]
+name       = "sheprd"
+plugins    = ["./plugins/agent-squares"]
+plugins_on = ["agent-squares"]

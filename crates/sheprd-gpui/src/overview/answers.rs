@@ -157,6 +157,10 @@ impl SheprdWindow {
                 .chats
                 .pane(&self.core_chat_key(*tab, terminal))
                 .filter(|chat| chat.target.surface == Surface::Core(terminal.clone())),
+            Open::Listed { .. } => {
+                let (index, agent) = self.listed_square(row)?;
+                self.listed_chat_pane(index, &agent)
+            }
         }
     }
 

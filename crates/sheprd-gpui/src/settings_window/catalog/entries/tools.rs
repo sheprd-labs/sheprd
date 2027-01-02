@@ -342,6 +342,12 @@ pub(super) const TOOLS: &[Entry] = &[
     ),
     entry(
         Section::Sound,
+        "sound-finished",
+        "settings-sound-finished",
+        "settings-sound-finished-description",
+    ),
+    entry(
+        Section::Sound,
         "sound-theme",
         "settings-sound-theme",
         "settings-sound-theme-description",
@@ -371,6 +377,12 @@ pub(super) const TOOLS: &[Entry] = &[
         "settings-roles-folder-description",
     ),
     entry(
+        Section::Skills,
+        "skills-library",
+        "settings-skills-section",
+        "settings-skills-lead",
+    ),
+    entry(
         Section::TextShortcuts,
         "text-shortcuts-add",
         "settings-text-shortcuts-add",
@@ -387,6 +399,12 @@ pub(super) const TOOLS: &[Entry] = &[
         "integrations-search",
         "settings-integrations-search",
         "settings-integrations-search-description",
+    ),
+    entry(
+        Section::Plugins,
+        "plugins-app",
+        "settings-plugins-app",
+        "settings-plugins-app-description",
     ),
     entry(
         Section::Plugins,
