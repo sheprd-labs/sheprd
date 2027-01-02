@@ -21,6 +21,8 @@ struct Checkout {
     id: String,
     worktree: Option<ClientShellWorktree>,
     branch: Option<String>,
+    /// The folder to check when Herdr keeps no worktree record.
+    folder: Option<String>,
 }
 
 #[cfg(test)]
@@ -35,7 +37,8 @@ pub(super) fn checking() -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Seen {
     key: String,
-    branch: String,
+    /// `None` for a detached `HEAD`.
+    branch: Option<String>,
 }
 
 impl Seen {
@@ -46,9 +49,7 @@ impl Seen {
         sheprd_vcs::git::identity(dir, Instant::now() + Duration::from_secs(1), &|| false)
             .ok()
             .flatten()
-            .is_some_and(|now| {
-                now.key == self.key && now.branch.as_deref() == Some(self.branch.as_str())
-            })
+            .is_some_and(|now| now.key == self.key && now.branch == self.branch)
     }
 }
 
@@ -57,18 +58,18 @@ pub(super) struct Report {
     pub dirty: bool,
     pub unpushed: bool,
     pub unknown: bool,
-    /// Set for an app-kept folder whose identity the check could read.
+    /// Set for a folder whose identity the check could read.
     pub seen: Option<Seen>,
 }
 
-/// What one check probes: a Herdr 1 checkout the daemon described, or an
-/// app-kept folder the worker identifies itself.
+/// What one check probes: a Herdr 1 checkout the daemon described, or a
+/// folder the worker identifies itself.
 enum Probe {
     Input(sheprd_github::Result<crate::pull_request::Input>),
     Folder(sheprd_github::Result<String>),
 }
 
-/// An app-kept folder's status. Its repository and branch come from the
+/// A folder's status. Its repository and branch come from the
 /// folder now, never from the session's slower identity cache.
 fn folder_status(
     dir: &str,
@@ -81,21 +82,13 @@ fn folder_status(
     }
     let identity = sheprd_vcs::git::identity(dir, deadline, cancelled)?
         .ok_or_else(|| crate::Error::from(sheprd_github::Error::from(Pull::Metadata)))?;
-    let branch = identity
-        .branch
-        .ok_or_else(|| crate::Error::from(sheprd_github::Error::from(Pull::Branch)))?;
-    let input = crate::pull_request::Input {
-        checkout: Some(dir.to_owned()),
-        repo_key: Some(identity.key.clone()),
-        branch: branch.clone(),
-    };
-    let (dirty, unpushed) = crate::git::close_status(&input, deadline, cancelled)?;
+    let (dirty, unpushed) = crate::git::folder_close_status(dir, deadline, cancelled)?;
     Ok((
         dirty,
         unpushed,
         Seen {
             key: identity.key,
-            branch,
+            branch: identity.branch,
         },
     ))
 }
@@ -128,6 +121,10 @@ fn checkouts(snapshot: &ClientShellSnapshot, target: &WorkspaceTarget) -> Vec<Ch
             id: workspace.workspace_id.clone(),
             worktree: workspace.worktree.clone(),
             branch: workspace.branch.clone(),
+            folder: workspace
+                .worktree
+                .is_none()
+                .then(|| workspace.new_workspace_cwd.clone()),
         })
         .collect()
 }
@@ -158,11 +155,12 @@ impl CloseCheck {
         let inputs: Vec<_> = checkouts
             .iter()
             .take(128)
-            .map(|checkout| {
-                Probe::Input(crate::pull_request::repository_input(
+            .map(|checkout| match &checkout.folder {
+                Some(folder) => Probe::Folder(Ok(folder.clone())),
+                None => Probe::Input(crate::pull_request::repository_input(
                     checkout.worktree.as_ref(),
                     checkout.branch.as_deref(),
-                ))
+                )),
             })
             .collect();
         Self::spawn(checkouts, inputs, local, cx)
@@ -263,8 +261,8 @@ impl CloseCheck {
     /// Whether the close may go without the dialog once
     /// `confirm_close_workspace` is off: the check finished without finding
     /// uncommitted files or unpushed commits. Unverifiable status does not
-    /// hold it, since a workspace outside a Herdr worktree is never
-    /// verifiable and turning confirmation off asked not to be stopped.
+    /// hold it, since a workspace outside Git is never verifiable and
+    /// turning confirmation off asked not to be stopped.
     pub fn skippable(&self, confirm: bool) -> bool {
         !confirm
             && self

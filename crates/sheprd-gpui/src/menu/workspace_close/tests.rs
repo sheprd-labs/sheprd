@@ -1,5 +1,7 @@
 use super::*;
 
+mod workspace_folder;
+
 #[test]
 fn only_a_pending_check_holds_close_and_risky_reports_warn() {
     let snapshot = crate::sidebar::layout_tests::snapshot(7);

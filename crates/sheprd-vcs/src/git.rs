@@ -957,8 +957,17 @@ pub fn close_status(
     cancelled: &impl Fn() -> bool,
 ) -> crate::Result<(bool, bool)> {
     let checkout = local_checkout(input, deadline, cancelled)?;
+    folder_close_status(&checkout, deadline, cancelled)
+}
+
+/// [`close_status`] of whatever `checkout` has out, a detached `HEAD` included.
+pub fn folder_close_status(
+    checkout: &str,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> crate::Result<(bool, bool)> {
     let dirty = !git(
-        &checkout,
+        checkout,
         &[
             "status",
             "--porcelain=v1",
@@ -973,14 +982,14 @@ pub fn close_status(
     // A branch with no commit yet has nothing to publish, and its dirty
     // result must survive: only a missing HEAD is tolerated here.
     let unpushed = match git(
-        &checkout,
+        checkout,
         &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         "check for a first commit",
         deadline,
         cancelled,
     ) {
         Ok(_) => !git(
-            &checkout,
+            checkout,
             &["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"],
             "check unpushed commits",
             deadline,
