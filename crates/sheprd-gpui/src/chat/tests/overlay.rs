@@ -13,7 +13,7 @@ use gpui::{ClipboardItem, Entity, ExternalPaths, Modifiers, TestAppContext, Visu
 use sheprd_chat_protocol::Command;
 use sheprd_client::{
     ConnectTarget,
-    protocol::{ClientMessage as HerdrMessage, ClientPaneInputEvent},
+    protocol::{ClientMessage as HerdrMessage, ClientPaneInputEvent, SurfaceRect},
 };
 use std::sync::Arc;
 
@@ -51,6 +51,27 @@ pub(super) fn open_advertising<'a>(
         view
     });
     (view, peer, cx)
+}
+
+/// Match the mock daemon's single pane to the window. It has no resize loop.
+pub(super) fn sync_surface_size(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        full_draw(window, cx).clear(cx);
+        view.update(cx, |view, _| {
+            let surface = Arc::make_mut(view.live.surface.as_mut().unwrap());
+            surface.frame.width = view.options.surface_size.cols;
+            surface.frame.height = view.options.surface_size.rows;
+            let rect = SurfaceRect {
+                x: 0,
+                y: 0,
+                width: surface.frame.width,
+                height: surface.frame.height,
+            };
+            surface.panes[0].rect = rect;
+            surface.panes[0].inner_rect = rect;
+        });
+        full_draw(window, cx).clear(cx);
+    });
 }
 
 /// Inspect the original tool card in its folded state for layout and output tests.
@@ -269,7 +290,7 @@ fn a_local_chat_pane_is_drawn_over_its_cells(cx: &mut TestAppContext) {
     let outer = cx.debug_bounds("terminal").unwrap();
     let terminal = view.read_with(cx, |view, _| view.bounds);
     let pane = pane_bounds(
-        sheprd_client::protocol::SurfaceRect {
+        SurfaceRect {
             x: 0,
             y: 0,
             width: 80,

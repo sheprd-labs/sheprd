@@ -2,7 +2,7 @@
 //! a row for each, and a click opens the pull request's page in the browser.
 
 use super::{
-    overlay::{attach_with, open, poll},
+    overlay::{attach_with, open, poll, sync_surface_size},
     *,
 };
 use crate::chat::rail_folds::RailSection;
@@ -252,6 +252,8 @@ fn the_branchs_review_issues_show_without_a_pull_request_in_the_chat(cx: &mut Te
     };
 
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    // Keep the click target below the branch PR's draft controls and status in view.
+    sync_surface_size(&view, cx);
     view.update(cx, |view, _| {
         let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
         let tree = snapshot.workspaces[0].worktree.as_mut().unwrap();
@@ -328,6 +330,8 @@ fn the_branchs_review_issues_show_without_a_pull_request_in_the_chat(cx: &mut Te
 fn only_the_branchs_pull_request_leads_and_the_rest_are_mentioned(cx: &mut TestAppContext) {
     const OWN: &str = "https://github.com/sheprd-labs/herdr-gpui/pull/1400";
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    // Keep the click target below the branch PR's draft controls and status in view.
+    sync_surface_size(&view, cx);
     view.update(cx, |view, _| {
         let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
         let tree = snapshot.workspaces[0].worktree.as_mut().unwrap();
