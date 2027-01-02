@@ -57,10 +57,10 @@ pub enum Error {
     InvalidPath,
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("Link or special file")]
-    LinkOrSpecial,
     #[error("Linked file")]
     LinkedFile,
+    #[error("Link or special file")]
+    LinkOrSpecial,
     #[error("Sheprd manages this skill separately")]
     ManagedSkill,
     #[error("Missing SKILL.md")]
