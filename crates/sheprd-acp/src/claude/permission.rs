@@ -9,6 +9,10 @@ use sheprd_chat_protocol::{Question, QuestionOption};
 use super::tools;
 use crate::harness::out;
 
+/// What Claude reads as the answer to a question left to the chat, when
+/// another question of the same call has an answer.
+const LEFT_TO_CHAT: &str = "No answer. The user will answer this question in the chat.";
+
 /// What a chosen option tells Claude.
 #[derive(Clone, Debug, PartialEq)]
 enum Choice {
@@ -25,6 +29,12 @@ enum Choice {
     /// ask the next one or answer them all.
     Answer {
         label: String,
+    },
+    /// Leave the `AskUserQuestion` question being asked to the chat, then
+    /// ask the next one. Refuses the call with `message` when no question
+    /// of it got an answer.
+    Leave {
+        message: &'static str,
     },
 }
 
@@ -158,10 +168,38 @@ impl Ask {
         })
     }
 
-    /// The control response for the session's answer: the chosen option,
+    /// The question after `index`, asked with the `answers` so far. None
+    /// after the last one.
+    fn next(&self, index: usize, answers: &Map<String, Value>) -> Option<Answered> {
+        question(
+            self.control.clone(),
+            self.input.clone(),
+            index + 1,
+            answers.clone(),
+        )
+        .map(|(options, ask)| Answered::Next(options, ask))
+    }
+
+    /// The decision that gives Claude every answer, and names the questions
+    /// left to the chat.
+    fn answer_all(&self, mut answers: Map<String, Value>) -> Value {
+        for index in 0..tools::question_count(&self.input) {
+            if let Some(asked) = tools::question_at(&self.input, index) {
+                answers
+                    .entry(asked)
+                    .or_insert_with(|| Value::String(LEFT_TO_CHAT.to_owned()));
+            }
+        }
+        let mut input = self.input.as_object().cloned().unwrap_or_default();
+        input.insert("answers".to_owned(), Value::Object(answers));
+        json!({"behavior": "allow", "updatedInput": input})
+    }
+
+    /// What the session's answer leads to: the chosen option's decision,
     /// the next question when one is left, or a refusal that also stops
-    /// the turn when the question was dropped.
-    pub(super) fn answer(self, result: &Result<Value, wire::Error>) -> Answered {
+    /// the turn when the question was dropped. A question left to the chat
+    /// keeps the answers to the others.
+    pub(super) fn answer(mut self, result: &Result<Value, wire::Error>) -> Answered {
         let chosen = result
             .as_ref()
             .ok()
@@ -195,24 +233,27 @@ impl Ask {
                 }
                 decision
             }
-            Some(Choice::Deny { message }) => json!({"behavior": "deny", "message": message}),
+            Some(Choice::Deny { message }) => deny(message),
             Some(Choice::Answer { label }) => {
-                let (index, mut answers) = self.questions.unwrap_or_default();
+                let (index, mut answers) = self.questions.take().unwrap_or_default();
                 if let Some(asked) = tools::question_at(&self.input, index) {
                     answers.insert(asked.to_owned(), Value::String(label));
                 }
-                if let Some(next) = question(
-                    self.control.clone(),
-                    self.input.clone(),
-                    index + 1,
-                    answers.clone(),
-                ) {
-                    let (options, ask) = next;
-                    return Answered::Next(options, ask);
+                if let Some(next) = self.next(index, &answers) {
+                    return next;
                 }
-                let mut input = self.input.as_object().cloned().unwrap_or_default();
-                input.insert("answers".to_owned(), Value::Object(answers));
-                json!({"behavior": "allow", "updatedInput": input})
+                self.answer_all(answers)
+            }
+            Some(Choice::Leave { message }) => {
+                let (index, answers) = self.questions.take().unwrap_or_default();
+                if let Some(next) = self.next(index, &answers) {
+                    return next;
+                }
+                if answers.is_empty() {
+                    deny(message)
+                } else {
+                    self.answer_all(answers)
+                }
             }
             None => json!({
                 "behavior": "deny",
@@ -222,6 +263,11 @@ impl Ask {
         };
         Answered::Reply(super::control_success(&self.control, decision))
     }
+}
+
+/// The decision that refuses the tool and lets the turn go on.
+fn deny(message: &str) -> Value {
+    json!({"behavior": "deny", "message": message})
 }
 
 type Offered = (wire::PermissionOption, Choice);
@@ -280,9 +326,10 @@ fn exit_plan() -> Vec<Offered> {
 
 /// The question at `index` of an `AskUserQuestion` call, its choices as
 /// the options. Claude Code takes every answer at once, so a call with
-/// several questions asks them one after another and answers when the
-/// last is chosen. A multiple-choice question takes one pick. None once
-/// every question is answered, or when the call has no questions.
+/// several questions asks them one after another and answers after the
+/// last. A multiple-choice question takes one pick. The last option leaves
+/// only this question to the chat. None once every question was asked, or
+/// when the call has no questions.
 fn question(
     control: String,
     input: Value,
@@ -318,7 +365,14 @@ fn question(
     } else {
         "The user chose not to answer."
     };
-    options.push(reject("reject", "Answer in the chat", refusal));
+    options.push((
+        wire::PermissionOption::new(
+            "reject",
+            "Answer in the chat",
+            wire::PermissionOptionKind::RejectOnce,
+        ),
+        Choice::Leave { message: refusal },
+    ));
     let title = if count > 1 {
         format!("{asked} ({}/{count})", index + 1)
     } else {
