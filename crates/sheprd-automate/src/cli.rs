@@ -686,7 +686,7 @@ fn resolve_input_path(path: &Path) -> String {
     if path.is_absolute() {
         return path.to_string_lossy().into_owned();
     }
-    std::fs::canonicalize(path)
+    crate::paths::canonical(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()

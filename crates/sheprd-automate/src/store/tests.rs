@@ -388,3 +388,115 @@ fn bound_cursor_survives_restart_and_resets_only_its_script() {
         Some("three")
     );
 }
+
+#[test]
+fn normalizes_legacy_windows_verbatim_paths_and_keeps_special_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state.sqlite")).unwrap();
+    let old_repo = r"\\?\C:\work\repo";
+    let plain_repo = r"C:\work\repo";
+    let old_script = r"\\?\C:\work\repo\.herdr\automations\a.luau";
+    let plain_script = r"C:\work\repo\.herdr\automations\a.luau";
+    let special_script = r"\\?\C:\work\repo \.herdr\automations\b.luau";
+    store.add_repo(old_repo, 1).unwrap();
+    store
+        .put_script(&ScriptRow {
+            path: old_script.into(),
+            name: "a".into(),
+            repo: Some(old_repo.into()),
+            hash: "h1".into(),
+            seen_at: 1,
+            ..ScriptRow::default()
+        })
+        .unwrap();
+    store
+        .put_script(&ScriptRow {
+            path: special_script.into(),
+            name: "b".into(),
+            hash: "h2".into(),
+            seen_at: 1,
+            ..ScriptRow::default()
+        })
+        .unwrap();
+    store.approve(old_script, "h1", "terminal", 2).unwrap();
+    store.approve(plain_script, "old", "terminal", 1).unwrap();
+    store.approve(special_script, "h2", "terminal", 2).unwrap();
+    store
+        .set_switch(
+            old_script,
+            &Switch {
+                paused: true,
+                disabled: false,
+                reason: Some("legacy".into()),
+            },
+        )
+        .unwrap();
+    store
+        .set_switch(
+            plain_script,
+            &Switch {
+                paused: false,
+                disabled: true,
+                reason: Some("plain".into()),
+            },
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO hooks (path, name, token, secret, created_at)
+             VALUES (?1, 'ci', 'tok-old', 'sec-old', 1), (?2, 'ci', 'tok-new', 'sec-new', 2)",
+            params![old_script, plain_script],
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO hook_deliveries
+             (path, name, delivery, event, size, received_at, status, outcome)
+             VALUES (?1, 'ci', 'd1', 'push', 10, 1, 200, 'fired')",
+            params![old_script],
+        )
+        .unwrap();
+    verbatim::normalize_windows_verbatim_paths(&mut store.connection).unwrap();
+    assert_eq!(store.repos().unwrap(), vec![plain_repo.to_owned()]);
+    assert_eq!(
+        store.approved_hash(plain_script).unwrap().as_deref(),
+        Some("h1")
+    );
+    assert!(store.approved_hash(old_script).unwrap().is_none());
+    assert_eq!(
+        store.approved_hash(special_script).unwrap().as_deref(),
+        Some("h2")
+    );
+    assert_eq!(
+        store.switch(plain_script).unwrap(),
+        Switch {
+            paused: true,
+            disabled: true,
+            reason: Some("plain".into()),
+        }
+    );
+    let moved = store.script(plain_script).unwrap().unwrap();
+    assert_eq!(moved.repo.as_deref(), Some(plain_repo));
+    assert!(store.script(old_script).unwrap().is_none());
+    assert!(store.script(special_script).unwrap().is_some());
+    let old_hook: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM hooks WHERE path = ?1",
+            params![old_script],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_hook, 1);
+    let old_delivery: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM hook_deliveries WHERE path = ?1",
+            params![old_script],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_delivery, 1);
+}

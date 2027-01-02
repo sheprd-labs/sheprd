@@ -6,7 +6,7 @@
 use crate::{
     Error, Result,
     fingerprint::Fingerprint,
-    paths::{Paths, private_dir},
+    paths::{self, Paths, private_dir},
     runner::now,
     scan,
     store::Store,
@@ -25,7 +25,7 @@ pub(super) fn install(
         sheprd_automation::samples::find(id).ok_or_else(|| Error::UnknownSample(id.to_owned()))?;
     let repo = match repo {
         Some(repo) => {
-            let repo = std::fs::canonicalize(repo).map_err(Error::io(repo))?;
+            let repo = paths::canonical(repo).map_err(Error::io(repo))?;
             if !repo.join(".git").exists() {
                 return Err(Error::NotRepository(repo));
             }
@@ -65,7 +65,7 @@ pub(super) fn install(
         .as_ref()
         .ok()
         .map(|plan| Fingerprint::of(&source, plan, repo.as_deref()));
-    let canonical = std::fs::canonicalize(&dest).unwrap_or(dest);
+    let canonical = paths::canonical(&dest).unwrap_or(dest);
     let path_text = canonical.to_string_lossy().into_owned();
     let row = scan::row(
         &source,

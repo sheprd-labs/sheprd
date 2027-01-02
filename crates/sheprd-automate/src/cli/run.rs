@@ -14,7 +14,7 @@ use crate::{
     approve::{self, Mode},
     daemon,
     herdr::Herdr,
-    paths::Paths,
+    paths::{self, Paths},
     process, report,
     runner::now,
     scan, service,
@@ -678,7 +678,7 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
 
 /// A script path as the store knows it.
 fn known(store: &Store, file: &Path) -> Result<String> {
-    let canonical = std::fs::canonicalize(file).map_err(Error::io(file))?;
+    let canonical = paths::canonical(file).map_err(Error::io(file))?;
     let path = canonical.to_string_lossy().into_owned();
     match store.script(&path)? {
         Some(_) => Ok(path),
@@ -755,7 +755,7 @@ fn repo(store: &Store, action: &RepoAction) -> Result<Answer> {
             Answer::of(repos.join("\n"), &repos)
         }
         RepoAction::Add(path) => {
-            let repo = std::fs::canonicalize(path).map_err(Error::io(path))?;
+            let repo = paths::canonical(path).map_err(Error::io(path))?;
             if !repo.join(".git").exists() {
                 return Err(Error::NotRepository(repo));
             }
@@ -774,10 +774,22 @@ fn repo(store: &Store, action: &RepoAction) -> Result<Answer> {
         RepoAction::Remove(paths) => {
             let mut messages = Vec::new();
             for path in paths {
-                let text = std::fs::canonicalize(path)
-                    .map(|repo| repo.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-                messages.push(if store.remove_repo(&text)? {
+                let raw = std::fs::canonicalize(path).ok();
+                let text = raw
+                    .as_deref()
+                    .map(|repo| paths::strip_windows_verbatim(repo.to_path_buf()))
+                    .unwrap_or_else(|| path.to_path_buf())
+                    .to_string_lossy()
+                    .into_owned();
+                let mut removed = store.remove_repo(&text)?;
+                // Also drop legacy verbatim `\\?\` rows stored before stripping.
+                if let Some(raw) = raw.as_deref() {
+                    let raw_text = raw.to_string_lossy();
+                    if raw_text != text.as_str() {
+                        removed |= store.remove_repo(&raw_text)?;
+                    }
+                }
+                messages.push(if removed {
                     format!("removed {text}")
                 } else {
                     format!("{text} was not added")

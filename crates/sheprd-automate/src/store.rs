@@ -16,6 +16,8 @@ pub(crate) mod hooks;
 mod prs;
 mod rows;
 mod schema;
+#[cfg(any(windows, test))]
+mod verbatim;
 mod wal;
 
 pub use prs::PrTrigger;
@@ -143,6 +145,8 @@ impl Store {
         match read_schema_version(&connection) {
             Ok(Some(SCHEMA_VERSION)) => {
                 wal::enable_wal(&connection)?;
+                #[cfg(windows)]
+                verbatim::normalize_windows_verbatim_paths(&mut connection)?;
                 return Ok(Self { connection });
             }
             Ok(Some(found)) if found > SCHEMA_VERSION => {
@@ -152,6 +156,8 @@ impl Store {
         }
         wal::enable_wal(&connection)?;
         initialize_or_migrate(&mut connection)?;
+        #[cfg(windows)]
+        verbatim::normalize_windows_verbatim_paths(&mut connection)?;
         Ok(Self { connection })
     }
 

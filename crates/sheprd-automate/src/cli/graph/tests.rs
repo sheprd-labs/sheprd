@@ -42,7 +42,7 @@ fn graph_review_requires_exact_approved_bound_manual_script() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::under(dir.path());
     let db = Store::open(&dir.path().join("test.db")).unwrap();
-    let repo = dir.path().canonicalize().unwrap();
+    let repo = crate::paths::canonical(dir.path()).unwrap();
     db.add_repo(repo.to_str().unwrap(), 1).unwrap();
     let scripts = crate::paths::repository_scripts(&repo);
     std::fs::create_dir_all(&scripts).unwrap();

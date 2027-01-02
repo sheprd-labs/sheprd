@@ -61,7 +61,7 @@ fn lists_shows_and_forgets_a_hook() {
     fs::create_dir_all(&paths.state).unwrap();
     let file = dir.path().join("ci.luau");
     fs::write(&file, "-- a script").unwrap();
-    let path = fs::canonicalize(&file)
+    let path = crate::paths::canonical(&file)
         .unwrap()
         .to_string_lossy()
         .into_owned();
@@ -335,7 +335,7 @@ end)
         Source::read(&file).unwrap().hash
     };
     let approved = write("o/r");
-    let path = fs::canonicalize(&file).unwrap();
+    let path = crate::paths::canonical(&file).unwrap();
     let path = path.to_string_lossy();
     let store = Store::open(&paths.database()).unwrap();
     store

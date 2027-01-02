@@ -6,7 +6,7 @@ use super::PersonalAction;
 use crate::{
     Error, Result,
     fingerprint::Fingerprint,
-    paths::{Paths, private_dir, private_file},
+    paths::{self, Paths, private_dir, private_file},
     runner::now,
     scan,
     store::Store,
@@ -83,7 +83,7 @@ pub(crate) fn put_from_reader(
         file.sync_all().map_err(Error::io(&tmp))?;
     }
     fs::rename(&tmp, &dest).map_err(Error::io(&dest))?;
-    let canonical = fs::canonicalize(&dest).unwrap_or(dest);
+    let canonical = paths::canonical(&dest).unwrap_or(dest);
     let path_text = canonical.to_string_lossy().into_owned();
     let fingerprint = Fingerprint::of(&source, &plan, None);
     let row = scan::row(
@@ -107,7 +107,7 @@ pub(crate) fn remove(paths: &Paths, store: &Store, name: &str) -> Result<String>
     if !dest.exists() {
         return Ok(format!("{filename} was not synced on this host"));
     }
-    let canonical = fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone());
+    let canonical = paths::canonical(&dest).unwrap_or_else(|_| dest.clone());
     fs::remove_file(&dest).map_err(Error::io(&dest))?;
     let path_text = canonical.to_string_lossy().into_owned();
     let _ = store.delete_script(&path_text);

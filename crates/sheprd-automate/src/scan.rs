@@ -5,7 +5,7 @@
 use crate::{
     Result,
     fingerprint::Fingerprint,
-    paths::{Paths, repository_scripts},
+    paths::{self, Paths, repository_scripts},
     store::{ScriptRow, Store},
 };
 use sheprd_automation::{
@@ -56,7 +56,7 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
     };
     let mut files = entries
         .flatten()
-        .map(|entry| entry.path())
+        .map(|entry| paths::strip_windows_verbatim(entry.path()))
         .filter(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "luau")
@@ -75,9 +75,9 @@ pub fn repository_scripts_hint(repo: &Path) -> String {
 /// Where a script file belongs: the personal folder (no repository) or a
 /// registered repository's automations folder.
 pub fn locate(paths: &Paths, store: &Store, file: &Path) -> Result<Found> {
-    let file = fs::canonicalize(file).map_err(crate::Error::io(file))?;
+    let file = paths::canonical(file).map_err(crate::Error::io(file))?;
     let parent = file.parent().map(Path::to_path_buf).unwrap_or_default();
-    let canonical = |dir: PathBuf| fs::canonicalize(&dir).unwrap_or(dir);
+    let canonical = |dir: PathBuf| paths::canonical(&dir).unwrap_or(dir);
     if parent == canonical(paths.personal()) || parent == canonical(paths.synced_personal()) {
         return Ok(Found {
             path: file,
