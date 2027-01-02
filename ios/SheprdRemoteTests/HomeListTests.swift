@@ -588,7 +588,7 @@ final class HomeListTests: XCTestCase {
         return HomeRowContent.make(row, grouped: false, pullRequest: nil, now: now)
     }
 
-    func testFooterPairsWorktreeWithPullAndHostnameWithStatus() throws {
+    func testThePullRequestEndsTheTitleAndTheFooterPairsHostnameWithStatus() throws {
         let sample = try XCTUnwrap(rows().compactMap { row -> ChatItem? in
             if case let .chat(item) = row, item.question == nil { item } else { nil }
         }.first)
@@ -615,18 +615,21 @@ final class HomeListTests: XCTestCase {
         XCTAssertGreaterThan(layout.place.height, style.caption.lineHeight * 2)
         XCTAssertEqual(layout.place.height, TextMeasure.height(content.text(style).place, width: layout.place.width, lines: 0))
         XCTAssertGreaterThan(layout.hostname.minY, layout.place.maxY)
-        XCTAssertEqual(layout.place.midY, layout.pill.midY, accuracy: 1)
-        XCTAssertEqual(layout.place.maxX + HomeRowStyle.itemGap, layout.pill.minX, accuracy: 0.5)
+        XCTAssertEqual(layout.title.midY, layout.pill.midY, accuracy: 1)
+        XCTAssertEqual(layout.title.maxX + HomeRowStyle.itemGap, layout.pill.minX, accuracy: 0.5)
         XCTAssertEqual(layout.pill.maxX, layout.detail.maxX, accuracy: 0.5)
-        XCTAssertGreaterThan(layout.hostname.minY, layout.pill.maxY)
+        XCTAssertLessThan(layout.pill.maxY, layout.detail.minY)
+        XCTAssertEqual(layout.place.width, layout.detail.width)
         XCTAssertEqual(layout.hostname.minX, layout.place.minX)
         XCTAssertEqual(layout.hostname.midY, layout.status.midY, accuracy: 1)
         XCTAssertLessThan(layout.hostname.maxX, layout.glyph.minX)
         XCTAssertEqual(layout.status.maxX, layout.detail.maxX, accuracy: 0.5)
 
         let narrow = content.layout(style, width: 125, leading: 20, trailing: 20)
-        XCTAssertGreaterThan(narrow.pill.minY, narrow.place.maxY)
-        XCTAssertGreaterThan(narrow.hostname.minY, narrow.pill.maxY)
+        XCTAssertGreaterThan(narrow.title.minY, narrow.pill.maxY, "the title keeps its line")
+        XCTAssertEqual(narrow.title.width, narrow.detail.width)
+        XCTAssertEqual(narrow.pill.maxX, narrow.detail.maxX, accuracy: 0.5)
+        XCTAssertGreaterThan(narrow.hostname.minY, narrow.place.maxY)
         XCTAssertGreaterThan(narrow.status.minY, narrow.hostname.maxY)
 
         let grouped = HomeRowContent.make(row, grouped: true, pullRequest: nil, now: now)

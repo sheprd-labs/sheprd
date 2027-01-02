@@ -11,6 +11,8 @@
 --   • Each agent's `row` is what its daemon tells phones, so both say the same
 --   • Priority lists what needs you, starred or not, then Favorites, then the rest, as Android's `AgentSort` does;
 --     Recent and Workspace list Favorites first
+--   • An agent another chat's agent runs is a line under that chat (sheprd-worker-row), as on the phones; the
+--     ones that reported fold under their count
 --   • Sections fold, and rows ease to their new places as agents change the order
 --   • A composer under the list opens the New worktree window filled in (sheprd-stream-composer)
 
@@ -22,6 +24,7 @@ local scope_bar = use "sheprd-scope-bar"
 local settled_row = use "sheprd-settled-row"
 local stream_row = use "sheprd-stream-row"
 local stream_composer = use "sheprd-stream-composer"
+local worker_row = use "sheprd-worker-row"
 
 local function is_random_slug(s: string?): boolean
 	if type(s) ~= "string" or s == "" then return false end
@@ -260,12 +263,105 @@ local function sort_by_date(list)
 	end)
 end
 
+-- Where an agent stands on the line under its caller, and in words. Done
+-- means its caller has the answer, once nothing it started still runs.
+local function worker_standing(row): (string, string)
+	local state = row.state
+	if state == "working" then
+		return "working", if row.clock then `Working · {row.clock}` else "Working"
+	elseif state == "failed" then
+		return "failed", "Failed"
+	elseif state == "starting" then
+		return "starting", "Starting…"
+	elseif state == "sign_in" then
+		return "needs_you", "Needs sign-in"
+	elseif state ~= "idle" then
+		return "needs_you", "Needs you"
+	elseif (row.running or 0) > 0 then
+		return "background", `{row.running} still running`
+	elseif row.clock then
+		return "reported", `Reported {row.clock}`
+	elseif row.finished == true then
+		return "reported", "Reported"
+	end
+	return "idle", "Idle"
+end
+
+-- The item each managed agent of `items` lists under, by `AgentNesting`'s
+-- rules on phones: one whose caller is not among them keeps its own row, as
+-- does a starred one, and a worker's own workers list beside it.
+local function callers_of(items)
+	local by_pane = {}
+	for _, item in ipairs(items) do
+		if item.row.pane then by_pane[`{item.ep}/{item.row.pane}`] = item end
+	end
+	local function caller(item)
+		if not item.row.caller or item.agent.favorite == true then return nil end
+		return by_pane[`{item.ep}/{item.row.caller}`]
+	end
+	local callers = {}
+	for _, item in ipairs(items) do
+		local seen, top, above = { [item] = true }, item, caller(item)
+		while above do
+			if seen[above] then
+				-- Agents that name each other have no first one.
+				top = item
+				break
+			end
+			seen[above] = true
+			top, above = above, caller(above)
+		end
+		if top ~= item then callers[item] = top end
+	end
+	return callers
+end
+
+-- `items` without the managed ones, each of which joins its caller's
+-- `workers`: those that need the person and the busy first, questions last.
+-- A caller needs the person when a worker does, and works while one does.
+local function nest(items)
+	local callers, listed = callers_of(items), {}
+	for order, item in ipairs(items) do
+		local caller = callers[item]
+		if caller then
+			local standing = worker_standing(item.row)
+			item.order = order
+			item.rank = if item.row.state == "asking" then 3 elseif item.row.status == "blocked" then 0 elseif item.row.status == "working" then 1 else 2
+			item.standing = standing
+			caller.workers = caller.workers or {}
+			table.insert(caller.workers, item)
+		else
+			table.insert(listed, item)
+		end
+	end
+	for _, item in ipairs(listed) do
+		if item.workers then
+			table.sort(item.workers, function(a, b)
+				if a.rank ~= b.rank then return a.rank < b.rank end
+				return a.order < b.order
+			end)
+			local blocked, busy = false, 0
+			for _, worker in ipairs(item.workers) do
+				if worker.row.status == "blocked" then blocked = true end
+				if worker.row.status == "working" then busy += 1 end
+			end
+			if item.row.state == "idle" and (item.row.running or 0) == 0 and busy > 0 then item.waits_on = busy end
+			if blocked then
+				item.status = "blocked"
+			elseif item.waits_on and item.status ~= "blocked" then
+				item.status = "working"
+			end
+		end
+	end
+	return listed
+end
+
 -- The phones' sections: starred agents, then the rest in `sort_mode`. By
 -- priority, what needs the person comes before them, starred or not.
 local function phone_sections(items, sort_mode: string)
 	local favorites, rest, sections = {}, {}, {}
 	for _, item in ipairs(items) do
-		local first = sort_mode == "priority" and item.row.status == "blocked"
+		local first = sort_mode == "priority" and item.status == "blocked"
 		table.insert(if item.agent.favorite == true and not first then favorites else rest, item)
 	end
 	if #favorites > 0 then
@@ -277,7 +373,7 @@ local function phone_sections(items, sort_mode: string)
 		for _, spec in ipairs(PRIORITY_SECTIONS) do
 			local matching = {}
 			for _, item in ipairs(rest) do
-				local status = item.row.status
+				local status = item.status
 				if status == spec.status or (spec.status == "idle" and not PRIORITY[status]) then table.insert(matching, item) end
 			end
 			if #matching > 0 then
@@ -360,6 +456,7 @@ local ROW_CHROME = 58
 -- A row's entry with its height, from the sizes and gaps `sheprd-stream-row` pins.
 local function row_entry(item, pos: string, grouped: boolean, width: number)
 	local row = item.row
+	local last = pos == "single" or pos == "last"
 	local text = math.max(width - ROW_CHROME, 80)
 	local beside = if row.time and not row.terminal then 8 + 7 * #row.time else 0
 	if item.agent.drafted then beside += 20 end
@@ -375,8 +472,65 @@ local function row_entry(item, pos: string, grouped: boolean, width: number)
 		height += 3 + 15.6
 	end
 	if #(row.labels or {}) > 0 then height += 3 + 15.6 end
-	if pos == "single" or pos == "last" then height += 6 end
+	if last then height += 6 end
 	return { kind = "row", item = item, pos = pos, grouped = grouped, title_lines = title_lines, preview_lines = preview_lines, height = math.ceil(height) }
+end
+
+-- The height `sheprd-worker-row` pins.
+local WORKER_HEIGHT = 28
+
+-- A section's rows, each followed by the agents its agent runs: the live
+-- ones, the fold of those that reported, and questions in full, last.
+-- `opened` holds the callers whose reported agents show; the agent on
+-- screen always does.
+local function section_entries(section, opened, width: number)
+	local lines = {}
+	for _, item in ipairs(section.items) do
+		table.insert(lines, { kind = "row", item = item })
+		local live, reported, asking, latest = {}, {}, {}, nil
+		for _, worker in ipairs(item.workers or {}) do
+			if worker.row.state == "asking" then
+				table.insert(asking, worker)
+			elseif worker.standing == "reported" then
+				table.insert(reported, worker)
+				if not latest or (worker.row.date or 0) > (latest.row.date or 0) then latest = worker end
+			else
+				table.insert(live, worker)
+			end
+		end
+		local function add_lines(workers)
+			for index, worker in ipairs(workers) do
+				table.insert(lines, { kind = "worker", item = worker, above = index > 1, below = index < #workers })
+			end
+		end
+		add_lines(live)
+		if latest then
+			local expanded = opened[item.key] == true
+			table.insert(lines, { kind = "worker_fold", item = item, count = #reported, latest = latest, expanded = expanded })
+			local shown = {}
+			for _, worker in ipairs(reported) do
+				if expanded or worker.agent.focused == true then table.insert(shown, worker) end
+			end
+			add_lines(shown)
+		end
+		for _, worker in ipairs(asking) do table.insert(lines, { kind = "row", item = worker, asks_for = item }) end
+	end
+	local entries = {}
+	for index, line in ipairs(lines) do
+		local first, last = index == 1, index == #lines
+		if line.kind == "row" then
+			local pos = if first and last then "single" elseif first then "first" elseif last then "last" else "middle"
+			-- A worker may run in another worktree than the heading names.
+			local grouped = section.grouped == true and not (line.asks_for and line.asks_for.ws_key ~= line.item.ws_key)
+			table.insert(entries, row_entry(line.item, pos, grouped, width))
+		else
+			line.last = last
+			line.divider = not last and lines[index + 1].kind == "row"
+			line.height = WORKER_HEIGHT + (if last then 6 else 0)
+			table.insert(entries, line)
+		end
+	end
+	return entries
 end
 
 return mod {
@@ -390,6 +544,8 @@ return mod {
 			settled = previous and previous.settled or {},
 			settled_folded = previous and previous.settled_folded or false,
 			folded = previous and previous.folded or {},
+			-- The callers, by key, whose reported agents show.
+			workers_open = previous and previous.workers_open or {},
 			-- The list's width, once it is drawn: how its rows wrap.
 			width = previous and previous.width or 340,
 			unread_only = previous and previous.unread_only or false,
@@ -476,6 +632,8 @@ return mod {
 			if type(msg.width) == "number" and msg.width > 0 then state.width = msg.width end
 		elseif msg.fold then
 			state.folded[msg.fold] = if state.folded[msg.fold] then nil else true
+		elseif msg.toggle_workers then
+			state.workers_open[msg.toggle_workers] = if state.workers_open[msg.toggle_workers] then nil else true
 		elseif msg.toggle_settled_fold then
 			state.settled_folded = not state.settled_folded
 		elseif msg.settle then
@@ -562,6 +720,7 @@ return mod {
 		local projects_by_name, project_choices, unread_count = {}, {}, 0
 
 		-- Partition agents into Active vs Settled
+		local everyone = {}
 		local active_items = {}
 		local settled_items = {}
 		for _, agent in sheprd.agents or {} do
@@ -623,42 +782,70 @@ return mod {
 					table.insert(project_choices, choice)
 				end
 				choice.count += 1
-				if agent.unread == true or blocked then unread_count += 1 end
 			end
 			local hay = string.lower(`{row.title} {row.preview or ""} {row.computer or ""} {proj} {title} {preview_text or ""} {branch} {host} {agent.name or ""} {(ws and ws.pr) or ""} {(ws and ws.note) or ""}`)
 			local matches_q = q == "" or string.find(hay, q, 1, true) ~= nil
-			local matches_unread = (not state.unread_only) or agent.unread == true or blocked
+			local wants_reading = agent.unread == true or blocked
+			-- The Agent View asks this of a caller and its agents together, below.
+			local matches_unread = not is_3p or not state.unread_only or wants_reading
 
+			local is_settled = state.settled[key] == true
+			if blocked or working then
+				is_settled = false
+			end
+			local item = {
+				agent = agent,
+				row = row,
+				status = row.status,
+				wants_reading = wants_reading,
+				settled = is_settled,
+				key = key,
+				ep = ep,
+				ws = ws,
+				ws_key = wkey,
+				ws_order = ws_order[wkey] or 999999,
+				ws_title = ws_title,
+				ws_label = (ws and ws.label) or agent.workspace_label or proj,
+				proj_id = proj_id,
+				proj = proj,
+				title = title,
+				preview = preview_text,
+				time_label = time_label,
+				sort_title = string.lower(title),
+				used_note = used_note,
+				branch = branch,
+				host = host,
+			}
+			table.insert(everyone, item)
 			if matches_scope and matches_q and matches_unread then
-				local is_settled = state.settled[key] == true
-				if blocked or working then
-					is_settled = false
-				end
-				local item = {
-					agent = agent,
-					row = row,
-					key = key,
-					ep = ep,
-					ws = ws,
-					ws_key = wkey,
-					ws_order = ws_order[wkey] or 999999,
-					ws_title = ws_title,
-					ws_label = (ws and ws.label) or agent.workspace_label or proj,
-					proj_id = proj_id,
-					proj = proj,
-					title = title,
-					preview = preview_text,
-					time_label = time_label,
-					sort_title = string.lower(title),
-					used_note = used_note,
-					branch = branch,
-					host = host,
-				}
 				if is_settled then
 					table.insert(settled_items, item)
 				else
 					table.insert(active_items, item)
 				end
+			end
+		end
+
+		if not is_3p then
+			-- An agent's reply to its caller is the caller's to read.
+			local callers = callers_of(everyone)
+			for _, item in ipairs(everyone) do
+				if item.wants_reading and (not callers[item] or item.row.status == "blocked") then unread_count += 1 end
+			end
+			-- Agents at rest settle with their caller rather than each
+			-- getting a row of its own.
+			local kept = {}
+			for _, item in ipairs(active_items) do
+				local caller = callers[item]
+				if caller and caller.settled and item.row.status ~= "blocked" and item.row.status ~= "working" then
+					table.insert(settled_items, item)
+				else
+					table.insert(kept, item)
+				end
+			end
+			active_items = {}
+			for _, item in ipairs(nest(kept)) do
+				if not state.unread_only or item.agent.unread == true or item.status == "blocked" then table.insert(active_items, item) end
 			end
 		end
 
@@ -699,10 +886,8 @@ return mod {
 			for _, sec in ipairs(phone_sections(active_items, stream_sort)) do
 				local folded = state.folded[sec.id] == true
 				table.insert(entries, { kind = "section", sec = sec, folded = folded, height = 32 })
-				local count = if folded then 0 else #sec.items
-				for i = 1, count do
-					local pos = if count == 1 then "single" elseif i == 1 then "first" elseif i == count then "last" else "middle"
-					table.insert(entries, row_entry(sec.items[i], pos, sec.grouped == true, state.width))
+				if not folded then
+					for _, entry in ipairs(section_entries(sec, state.workers_open, state.width)) do table.insert(entries, entry) end
 				end
 			end
 		end
@@ -727,6 +912,26 @@ return mod {
 					})
 				end
 			end
+		end
+
+		-- An agent's row or line in the Agent View, with its menu. Its key is
+		-- the same either way, so one that leaves its caller moves there.
+		local function stream_item(item, row_el)
+			local a = item.agent
+			return ui.column {
+				key = plain_key("ag2", item.key), class = "mf-stream-item",
+				style = { background = theme.sidebar }, -- opaque, as rows pass over each other
+				grow = true,
+				gap = "none",
+				agent_menu {
+					open = state.menu_key == item.key,
+					settled = false,
+					favorite = a.favorite == true,
+					context = { open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = false, favorite = a.favorite == true } },
+					theme = theme,
+					row_el,
+				},
+			}
 		end
 
 		local function render_entry(entry)
@@ -842,24 +1047,55 @@ return mod {
 						selected = a.focused == true,
 						grouped = entry.grouped,
 						hide_host = sheprd.hide_host == true,
+						waits_on = item.waits_on,
 						title_lines = entry.title_lines,
 						preview_lines = entry.preview_lines,
 						pos = entry.pos,
 						theme = theme,
 					},
 				}
+				return stream_item(item, row_el)
+			elseif entry.kind == "worker" then
+				local item = entry.item
+				local standing, words = worker_standing(item.row)
+				return stream_item(item, ui.row {
+					grow = true,
+					align = "stretch",
+					cursor = "pointer",
+					msg = { select_agent = { pane = item.agent.pane, endpoint = item.ep, key = item.key } },
+					worker_row {
+						title = item.row.title,
+						standing = standing,
+						words = words,
+						above = entry.above,
+						below = entry.below,
+						selected = item.agent.focused == true,
+						divider = entry.divider,
+						last = entry.last,
+						theme = theme,
+					},
+				})
+			elseif entry.kind == "worker_fold" then
+				local _, words = worker_standing(entry.latest.row)
 				return ui.column {
-					key = plain_key("ag2", item.key), class = "mf-stream-item",
-					style = { background = theme.sidebar }, -- opaque, as rows pass over each other
+					key = plain_key("wf", entry.item.key), class = "mf-stream-item",
+					style = { background = theme.sidebar },
 					grow = true,
 					gap = "none",
-					agent_menu {
-						open = state.menu_key == item.key,
-						settled = false,
-						favorite = a.favorite == true,
-						context = { open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = false, favorite = a.favorite == true } },
-						theme = theme,
-						row_el,
+					ui.row {
+						grow = true,
+						align = "stretch",
+						cursor = "pointer",
+						msg = { toggle_workers = entry.item.key },
+						worker_row {
+							title = if entry.count == 1 then "1 subagent" else `{entry.count} subagents`,
+							standing = if entry.expanded then nil else "reported",
+							words = words,
+							expanded = entry.expanded,
+							divider = entry.divider,
+							last = entry.last,
+							theme = theme,
+						},
 					},
 				}
 			elseif entry.kind == "empty_ws" then
@@ -941,7 +1177,7 @@ return mod {
 		-- The composer starts in the shown agent's project.
 		local focused_project = nil
 		for _, entry in ipairs(entries) do
-			if entry.kind == "row" and entry.item.agent.focused then focused_project = entry.item.proj_id end
+			if (entry.kind == "row" or entry.kind == "worker") and entry.item.agent.focused then focused_project = entry.item.proj_id end
 		end
 		local search = ui.input {
 			id = "settled-search",

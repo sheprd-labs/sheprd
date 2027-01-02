@@ -3,6 +3,8 @@
 //! order a button rotates. Its composer opens the New worktree window filled
 //! in.
 
+mod workers;
+
 use super::Data;
 use super::three_pane::slot_texts;
 use crate::luau_window::{Action, action};

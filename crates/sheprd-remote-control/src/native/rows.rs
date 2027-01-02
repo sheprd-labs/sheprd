@@ -9,12 +9,23 @@ use crate::{
 };
 use sheprd_chat_protocol::{Standing, Status};
 use sheprd_client::protocol::AgentStatus;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl Home {
     pub(crate) fn agent_rows(&self) -> AgentRows {
+        // A caller may run in another workspace than its workers.
+        let panes: HashMap<&str, &str> = self
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.chats)
+            .filter(|chat| !chat.label_target.is_empty())
+            .map(|chat| (chat.label_target.as_str(), chat.pane.as_str()))
+            .collect();
         let rows = self.workspaces.iter().flat_map(|workspace| {
-            let chats = workspace.chats.iter().map(|row| chat(workspace, row));
+            let chats = workspace.chats.iter().map(|row| AgentRow {
+                caller: caller(row, &panes),
+                ..chat(workspace, row)
+            });
             let terminals = workspace
                 .terminals
                 .iter()
@@ -27,6 +38,17 @@ impl Home {
         }
         .bounded()
     }
+}
+
+/// The pane of the chat whose agent runs `chat`, among `panes` by their label
+/// targets.
+fn caller(chat: &Chat, panes: &HashMap<&str, &str>) -> Option<String> {
+    let target = chat.creator.as_deref().or(chat.coordinator.as_deref());
+    target
+        .filter(|_| chat.managed)
+        .and_then(|target| panes.get(target))
+        .filter(|pane| **pane != chat.pane)
+        .map(|pane| (*pane).to_owned())
 }
 
 /// The workspace's name, unless it is a checkout's own generated one.
@@ -62,6 +84,7 @@ fn chat(workspace: &Workspace, chat: &Chat) -> AgentRow {
     let (mark, preview) = preview(chat);
     AgentRow {
         pane: chat.pane.clone(),
+        caller: None,
         title: title(chat),
         preview,
         mark,
@@ -86,6 +109,7 @@ fn terminal(workspace: &Workspace, tab: &Terminal) -> Option<AgentRow> {
     let agent = tab.agent.as_ref()?;
     Some(AgentRow {
         pane: agent.pane.clone()?,
+        caller: None,
         title: agent.title.clone().unwrap_or_else(|| tab.label.clone()),
         preview: agent.preview.clone(),
         mark: Mark::None,

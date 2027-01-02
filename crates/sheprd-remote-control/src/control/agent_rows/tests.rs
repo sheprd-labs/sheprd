@@ -4,6 +4,7 @@ use sheprd_chat_protocol::{Entry, EntryId, Status, Turn};
 fn row() -> AgentRow {
     AgentRow {
         pane: "p1".into(),
+        caller: None,
         title: "Fix the rail".into(),
         preview: Some("Old".into()),
         mark: Mark::None,

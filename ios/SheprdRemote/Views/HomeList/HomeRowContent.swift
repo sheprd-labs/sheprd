@@ -400,15 +400,22 @@ struct HomeRowLayout {
             return
         }
 
+        // The badge ends the title's line, or has one above it where large
+        // text would leave the title too little room.
+        let badge = face.pill.map { Self.pill($0, style).size } ?? .zero
+        let badgeAbove = badge.width > 0
+            && available - badge.width - HomeRowStyle.itemGap < Self.leastTitle * style.title.pointSize
+        let badgeLine = badgeAbove ? badge.height + HomeRowStyle.lineGap : 0
         // Only a chat can show a separate last-answer time beside the title.
-        var used: CGFloat = 0
+        var used: CGFloat = badge.width > 0 && !badgeAbove ? badge.width + HomeRowStyle.itemGap : 0
         let timeFont = Self.timeFont(face, style)
         let timeWidth = content.trailingText.map { TextMeasure.width($0, font: timeFont) } ?? 0
         if face.line != nil, timeWidth > 0 { used += timeWidth + HomeRowStyle.itemGap }
         let draftSize = face.drafted ? (style.art.symbol("pencil.circle.fill", font: style.footnote)?.size ?? .zero) : .zero
         if face.drafted { used += draftSize.width + HomeRowStyle.itemGap }
         let titleWidth = max(available - used, 0)
-        let titleHeight = TextMeasure.height(text.title, width: titleWidth, lines: style.titleLines)
+        let titleText = TextMeasure.height(text.title, width: titleWidth, lines: style.titleLines)
+        let titleHeight = badgeAbove ? titleText : max(titleText, badge.height)
 
         let detailHeight = TextMeasure.height(text.detail, width: available, lines: style.detailLines)
         let updateHeight = face.update == nil ? 0 : ceil(style.footnote.lineHeight) + HomeRowStyle.lineGap
@@ -433,7 +440,7 @@ struct HomeRowLayout {
 
         let buttonSize: CGSize = face.line?.action.map { style.buttonSize($0.title, prominent: false, width: .greatestFiniteMagnitude) } ?? .zero
 
-        var column = titleHeight + HomeRowStyle.lineGap + updateHeight + detailHeight
+        var column = badgeLine + titleHeight + HomeRowStyle.lineGap + updateHeight + detailHeight
         if footer.height > 0 { column += HomeRowStyle.lineGap + 1 + footer.height }
         if tagsHeight > 0 { column += HomeRowStyle.lineGap + 2 + tagsHeight }
         if buttonSize.height > 0 { column += HomeRowStyle.buttonGap + buttonSize.height }
@@ -456,9 +463,16 @@ struct HomeRowLayout {
                 height: max(column - 4, 16)
             )
         }
-        title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
+        let titleY = top + badgeLine
+        title = CGRect(x: textX, y: titleY, width: titleWidth, height: titleText)
         var x = right
-        let timeBaseline = top + style.title.ascender
+        if badge.width > 0 {
+            let width = min(badge.width, available)
+            let y = badgeAbove ? top : titleY + max(0, round((style.title.lineHeight - badge.height) / 2))
+            pill = CGRect(x: right - width, y: y, width: width, height: badge.height)
+            if !badgeAbove { x = pill.minX - HomeRowStyle.itemGap }
+        }
+        let timeBaseline = titleY + style.title.ascender
         if face.line != nil, timeWidth > 0 {
             x -= timeWidth
             let y = timeBaseline - timeFont.ascender
@@ -467,9 +481,9 @@ struct HomeRowLayout {
         }
         if face.drafted {
             x -= draftSize.width
-            draft = CGRect(x: x, y: round(top + (style.title.lineHeight - draftSize.height) / 2), width: draftSize.width, height: draftSize.height)
+            draft = CGRect(x: x, y: round(titleY + (style.title.lineHeight - draftSize.height) / 2), width: draftSize.width, height: draftSize.height)
         }
-        let updateY = top + titleHeight + HomeRowStyle.lineGap
+        let updateY = titleY + titleHeight + HomeRowStyle.lineGap
         if face.update != nil { update = CGRect(x: textX, y: updateY, width: available, height: updateHeight - HomeRowStyle.lineGap) }
         let detailY = updateY + updateHeight
         detail = CGRect(x: textX, y: detailY, width: available, height: detailHeight)
@@ -482,7 +496,6 @@ struct HomeRowLayout {
             place = position(footer.place)
             hostname = position(footer.hostname)
             offline = position(footer.offline)
-            pill = position(footer.pill)
             glyph = position(footer.glyph)
             if face.line == nil {
                 time = position(footer.status)
@@ -542,6 +555,8 @@ struct HomeRowLayout {
     }
 
     static let pillVertical: CGFloat = 2
+    /// The least room, in its font's size, a title keeps beside the badge.
+    static let leastTitle: CGFloat = 8
 
     @MainActor
     static func timeFont(_ face: HomeRowContent.Face, _ style: HomeRowStyle) -> UIFont {
@@ -562,7 +577,7 @@ struct HomeRowLayout {
     }
 }
 
-/// The worktree shares its line only with the PR. Below, keep the host
+/// The worktree has its line to itself. Below, keep the host
 /// opposite the status, wrapping the status if the host would disappear.
 @MainActor
 private struct HomeRowFooter {
@@ -570,27 +585,14 @@ private struct HomeRowFooter {
     var place = CGRect.zero
     var hostname = CGRect.zero
     var offline = CGRect.zero
-    var pill = CGRect.zero
     var glyph = CGRect.zero
     var status = CGRect.zero
 
     init(_ face: HomeRowContent.Face, workspace: NSAttributedString, style: HomeRowStyle, width: CGFloat, terminalWidth: CGFloat) {
         let gap = HomeRowStyle.itemGap
         let caption = ceil(style.caption.lineHeight)
-        let badge = face.pill.map { HomeRowLayout.pill($0, style).size } ?? .zero
-        let roomForName = badge.width > 0 ? max(0, width - badge.width - gap) : width
-        let stackBadge = face.place != nil && badge.width > 0 && roomForName < 4 * style.caption.pointSize
-        let nameWidth = stackBadge ? width : roomForName
-        let nameHeight = TextMeasure.height(workspace, width: nameWidth, lines: 0)
-        height = stackBadge ? nameHeight + HomeRowStyle.lineGap + badge.height : max(nameHeight, badge.height)
-        if badge.width > 0 {
-            let y = stackBadge ? height - badge.height : round((height - badge.height) / 2)
-            pill = CGRect(x: max(0, width - badge.width), y: y, width: min(width, badge.width), height: badge.height)
-        }
-        if nameHeight > 0 {
-            let y = stackBadge ? 0 : round((height - nameHeight) / 2)
-            place = CGRect(x: 0, y: y, width: nameWidth, height: nameHeight)
-        }
+        height = TextMeasure.height(workspace, width: width, lines: 0)
+        if height > 0 { place = CGRect(x: 0, y: 0, width: width, height: height) }
 
         let name = face.hostname.map { TextMeasure.width($0, font: style.captionSemibold) } ?? 0
         let hostWidth = name + (face.offline ? style.offlineWidth + (name > 0 ? HomeRowStyle.glyphGap : 0) : 0)

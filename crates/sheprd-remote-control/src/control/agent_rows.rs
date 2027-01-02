@@ -79,6 +79,10 @@ pub struct RowPullRequest {
 pub struct AgentRow {
     /// Its pane, as favorites name it.
     pub pane: String,
+    /// The pane of the chat whose agent runs this one, which lists show it
+    /// under; absent once a person prompted it, and from older computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     /// Inline Markdown, unless `terminal`.
     pub title: String,
     /// Inline Markdown, unless `terminal`; absent when nothing was said.
@@ -143,6 +147,7 @@ impl AgentRows {
         self.rows.retain(|row| valid_pane(&row.pane));
         self.rows.truncate(MAX_ROWS);
         for row in &mut self.rows {
+            row.caller = row.caller.take().filter(|pane| valid_pane(pane));
             row.title = bounded(&row.title).unwrap_or_default();
             for text in [&mut row.preview, &mut row.place, &mut row.failure] {
                 *text = text.as_deref().and_then(bounded);

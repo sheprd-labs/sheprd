@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -105,7 +106,41 @@ fun PlaceText(
     )
 }
 
-/** The workspace shares its line with the PR, the host with the agent's status. */
+/** The least room a title keeps beside the PR badge, in its font's size. */
+private const val LEAST_TITLE = 8
+
+/** A row's title line, ending in its worktree's PR. Where large text would leave the title too little room, the badge has a line above. */
+@Composable
+private fun AgentRowTitle(workspace: Home.Workspace, showsPullRequest: Boolean, content: @Composable RowScope.() -> Unit) {
+    val pr = if (showsPullRequest) workspace.pullRequest else null
+    val unopened = if (showsPullRequest && pr == null) workspace.unopenedCommits?.takeIf { it > 0 } else null
+    val fontSize = MaterialTheme.typography.titleSmall.fontSize
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
+            Box {
+                if (pr != null) PullRequestPill(pr)
+                else if (unopened != null) UnopenedPrPill(unopened)
+            }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val width = constraints.maxWidth
+        val badge = children[1].measure(loose)
+        val room = if (badge.width > 0) width - badge.width - Tokens.Space.s.roundToPx() else width
+        val above = badge.width > 0 && room < fontSize.toPx() * LEAST_TITLE
+        val titleWidth = if (above) width else room
+        val title = children[0].measure(loose.copy(minWidth = titleWidth, maxWidth = titleWidth))
+        val titleTop = if (above) badge.height + Tokens.Space.xxs.roundToPx() else 0
+        layout(width, if (above) titleTop + title.height else maxOf(title.height, badge.height)) {
+            title.placeRelative(0, titleTop)
+            badge.placeRelative(width - badge.width, 0)
+        }
+    }
+}
+
+/** The workspace has its line to itself; the host shares one with the agent's status. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentRowFooter(
@@ -115,17 +150,14 @@ private fun AgentRowFooter(
     showsComputer: Boolean,
     offline: Boolean,
     showsWorkspace: Boolean,
-    showsPullRequest: Boolean,
     onManageLabels: (() -> Unit)?,
     onFilterLabel: ((String) -> Unit)?,
     status: (@Composable () -> Unit)?,
 ) {
     val showName = showsWorkspace && workspace.label.isNotBlank() && RowText.showsWorktree(workspace)
     val showHost = showsComputer && computerName.isNotBlank()
-    val pr = if (showsPullRequest) workspace.pullRequest else null
-    val unopened = if (showsPullRequest && pr == null) workspace.unopenedCommits?.takeIf { it > 0 } else null
 
-    if (showName || pr != null || unopened != null || showHost || offline || status != null) {
+    if (showName || showHost || offline || status != null) {
         val caption = MaterialTheme.typography.labelSmall
         Layout(
             modifier = Modifier.fillMaxWidth().padding(top = Tokens.Space.xxs),
@@ -139,10 +171,6 @@ private fun AgentRowFooter(
                             color = if (workspace.merged) Tokens.ToneInk.merged.current else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
-                Box {
-                    if (pr != null) PullRequestPill(pr)
-                    else if (unopened != null) UnopenedPrPill(unopened)
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -167,21 +195,14 @@ private fun AgentRowFooter(
             val width = constraints.maxWidth
             val gap = Tokens.Space.s.roundToPx()
             val lineGap = Tokens.Space.xxs.roundToPx()
-            val badge = children[1].measure(loose)
-            val room = if (badge.width > 0) width - badge.width - gap else width
-            // Avoid wrapping the title a letter at a time beside a large badge.
-            val stackBadge = showName && badge.width > 0 && room < caption.fontSize.toPx() * 4
-            val name = children[0].measure(loose.copy(maxWidth = if (stackBadge) width else room.coerceAtLeast(0)))
-            val host = children[2].measure(loose)
-            val activity = children[3].measure(loose)
+            val name = children[0].measure(loose)
+            val host = children[1].measure(loose)
+            val activity = children[2].measure(loose)
             val stackStatus = host.width > 0 && activity.width > 0 && host.width + gap + activity.width > width
-            val titleHeight = if (stackBadge) name.height + lineGap + badge.height else maxOf(name.height, badge.height)
             val statusHeight = if (stackStatus) host.height + lineGap + activity.height else maxOf(host.height, activity.height)
-            val statusTop = if (titleHeight > 0 && statusHeight > 0) titleHeight + lineGap else titleHeight
+            val statusTop = if (name.height > 0 && statusHeight > 0) name.height + lineGap else name.height
             layout(width, statusTop + statusHeight) {
-                name.placeRelative(0, if (stackBadge) 0 else (titleHeight - name.height) / 2)
-                val badgeY = if (stackBadge) name.height + lineGap else (titleHeight - badge.height) / 2
-                badge.placeRelative(width - badge.width, badgeY)
+                name.placeRelative(0, 0)
                 host.placeRelative(0, statusTop + if (stackStatus) 0 else (statusHeight - host.height) / 2)
                 val activityY = if (stackStatus) host.height + lineGap else (statusHeight - activity.height) / 2
                 activity.placeRelative(width - activity.width, statusTop + activityY)
@@ -359,7 +380,7 @@ internal fun AgentRowCard(
 
 /**
  * Compact chat row without a leading LLM logo: slim leading unread rail,
- * trailing chevron, title + timestamp, full-width preview, and a footer
+ * trailing chevron, title + timestamp + PR, full-width preview, and a footer
  * ending in [StatusLine]. Grouping by workspace hides only its name. A
  * chat that waits for a sign-in, or whose agent can be restarted, has the
  * button for it: signing in is done in the chat, and [onRestart] restarts.
@@ -415,11 +436,7 @@ fun ChatAgentRow(
             containerColor = containerColor,
             modifier = cardModifier,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            AgentRowTitle(item.workspace, showsPullRequest) {
                 role?.let { RoleBadge(it, size = Tokens.Size.agentIconSmall) }
                 Text(
                     text = rememberRowMarkdown(RowText.title(item)),
@@ -480,7 +497,6 @@ fun ChatAgentRow(
                 showsComputer = showsComputer,
                 offline = offline,
                 showsWorkspace = showsWorkspace,
-                showsPullRequest = showsPullRequest,
             ) {
                 val waitsOn = item.waitsOn
                 if (waitsOn > 0) StatusLine(item.chat) { _, _ -> ChatRowStatus.waiting(waitsOn) }
@@ -627,14 +643,17 @@ fun TerminalAgentRow(
             containerColor = containerColor,
             modifier = cardModifier,
         ) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                maxLines = titleLines,
-                overflow = TextOverflow.Ellipsis,
-            )
+            AgentRowTitle(item.workspace, showsPullRequest) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    maxLines = titleLines,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             IconPrefixedPreview(
                 icon = Icons.Rounded.Terminal,
@@ -655,7 +674,6 @@ fun TerminalAgentRow(
                 showsComputer = showsComputer,
                 offline = offline,
                 showsWorkspace = showsWorkspace,
-                showsPullRequest = showsPullRequest,
                 status = if (label.isEmpty()) null else ({
                     Text(
                         text = label,
