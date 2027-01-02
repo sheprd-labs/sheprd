@@ -57,6 +57,16 @@ pub(crate) struct Flash {
     pub(crate) sticky: bool,
     /// What a flash's button does about it.
     pub(crate) action: Option<FlashAction>,
+    /// What comes back if another flash replaces this one before the user
+    /// closes it.
+    pub(crate) reminder: Option<Reminder>,
+}
+
+/// A message the user has to have seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reminder {
+    /// The computers the app added its agent skills to.
+    AddedSkills(Vec<String>),
 }
 
 /// What a flash offers to do.
@@ -115,6 +125,7 @@ impl Flash {
             icon: None,
             sticky: false,
             action: None,
+            reminder: None,
         }
     }
 
@@ -126,6 +137,7 @@ impl Flash {
             icon: None,
             sticky: false,
             action: None,
+            reminder: None,
         }
     }
 
@@ -137,6 +149,7 @@ impl Flash {
             icon: None,
             sticky: false,
             action: None,
+            reminder: None,
         }
     }
 
@@ -160,6 +173,15 @@ impl Flash {
         Self {
             sticky: true,
             ..self
+        }
+    }
+
+    /// Keeps the flash up until the user closes it, even if another shows in
+    /// between: whoever asked for `reminder` shows it again until then.
+    pub(crate) fn with_reminder(self, reminder: Reminder) -> Self {
+        Self {
+            reminder: Some(reminder),
+            ..self.sticky()
         }
     }
 
@@ -540,8 +562,23 @@ impl SheprdWindow {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                this.dismiss_flash(cx);
+                this.close_flash(cx);
             }))
+    }
+
+    /// The user closed the flash up now, so it does not come back.
+    pub(crate) fn close_flash(&mut self, cx: &mut Context<Self>) {
+        let reminder = self
+            .flash
+            .as_ref()
+            .and_then(|(flash, _)| flash.reminder.clone());
+        match reminder {
+            Some(Reminder::AddedSkills(computers)) => {
+                crate::agent_skill::notice::seen(&computers, cx);
+            }
+            None => {}
+        }
+        self.dismiss_flash(cx);
     }
 
     /// Retires the flash up now, fading it out.
