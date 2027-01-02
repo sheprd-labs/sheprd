@@ -70,6 +70,7 @@ fn jobs(blocked: bool) -> ServerMessage {
                 duration_ms: 23000,
                 ended_ms: finished.finished_ms,
                 end: Default::default(),
+                model: None,
                 patch: None,
                 tokens: Some(Tokens {
                     input: 1432,

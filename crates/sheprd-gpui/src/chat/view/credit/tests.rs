@@ -287,6 +287,7 @@ fn moltis_reports_only_observed_turn_and_context_without_plan_or_prices() {
             duration_ms: 20,
             ended_ms: None,
             end: Default::default(),
+            model: None,
             patch: None,
             tokens,
         }),
