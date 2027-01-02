@@ -24,6 +24,7 @@ def test_environment(home):
     # from HOME. Empty values also override wrappers in Cargo config.
     env["RUSTC_WRAPPER"] = ""
     env["RUSTC_WORKSPACE_WRAPPER"] = ""
+    env["HERDR_DISABLE_SOUND"] = "1"
     env["HOME"] = env["SHEPRD_TEST_HOME"] = str(home)
     for name in ("config", "data", "state", "cache", "runtime"):
         directory = home / name

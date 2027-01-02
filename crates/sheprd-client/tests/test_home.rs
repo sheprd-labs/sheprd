@@ -31,6 +31,10 @@ fn cargo_tests_have_a_private_writable_profile() -> Result<(), Box<dyn std::erro
     ] {
         assert!(env::var_os(key).is_none(), "{key} escaped into the test");
     }
+    assert!(
+        env::var_os("HERDR_DISABLE_SOUND").is_some(),
+        "tests could play sounds through the speakers"
+    );
 
     for dir in [config, state, home.join("data")] {
         fs::create_dir_all(&dir)?;
