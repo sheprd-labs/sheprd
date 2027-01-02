@@ -77,7 +77,7 @@ impl Query {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hit {
     pub(crate) item: usize,
-    pub(super) highlights: Vec<Range<usize>>,
+    pub(crate) highlights: Vec<Range<usize>>,
 }
 
 /// The text a row is matched by and labelled with.
@@ -131,15 +131,54 @@ pub(crate) fn rank(index: &Index, mode: Mode, query: &Query) -> Vec<Hit> {
             })
             .collect();
     }
-    let mut matcher = Matcher::new(match mode {
+    let config = match mode {
         Mode::Symbols => Config::DEFAULT,
         Mode::Files => Config::DEFAULT.match_paths(),
-    });
-    let pattern = Pattern::parse(&query.text, CaseMatching::Smart, Normalization::Smart);
+    };
+    best(
+        count,
+        |item| label(index, mode, item),
+        config,
+        &query.text,
+        MAX_HITS,
+    )
+}
+
+/// The best `limit` of `paths` for `query`, best first, or the first ones
+/// for an empty query.
+pub(crate) fn best_paths(paths: &[String], query: &str, limit: usize) -> Vec<Hit> {
+    if query.is_empty() {
+        return (0..paths.len().min(limit))
+            .map(|item| Hit {
+                item,
+                highlights: Vec::new(),
+            })
+            .collect();
+    }
+    best(
+        paths.len(),
+        |item| paths.get(item).map_or("", String::as_str),
+        Config::DEFAULT.match_paths(),
+        query,
+        limit,
+    )
+}
+
+/// The best `limit` of `count` labels for `query`, best first, with what
+/// each matched.
+fn best<'a>(
+    count: usize,
+    label: impl Fn(usize) -> &'a str,
+    config: Config,
+    query: &str,
+    limit: usize,
+) -> Vec<Hit> {
+    let mut matcher = Matcher::new(config);
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buffer = Vec::new();
     let mut scored: Vec<(u32, usize, usize)> = (0..count)
         .filter_map(|item| {
-            let text = label(index, mode, item);
+            let text = label(item);
             let score = pattern.score(Utf32Str::new(text, &mut buffer), &mut matcher)?;
             Some((score, text.len(), item))
         })
@@ -147,16 +186,16 @@ pub(crate) fn rank(index: &Index, mode: Mode, query: &Query) -> Vec<Hit> {
     let order = |a: &(u32, usize, usize), b: &(u32, usize, usize)| {
         b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
     };
-    if scored.len() > MAX_HITS {
-        scored.select_nth_unstable_by(MAX_HITS, order);
-        scored.truncate(MAX_HITS);
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, order);
+        scored.truncate(limit);
     }
     scored.sort_unstable_by(order);
     let mut indices = Vec::new();
     scored
         .into_iter()
         .map(|(_, _, item)| {
-            let text = label(index, mode, item);
+            let text = label(item);
             indices.clear();
             pattern.indices(Utf32Str::new(text, &mut buffer), &mut matcher, &mut indices);
             Hit {

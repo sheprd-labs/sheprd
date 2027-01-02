@@ -371,16 +371,19 @@ fn another_host_must_be_known_and_take_herdr_core(cx: &mut gpui::TestAppContext)
             };
             assert_eq!(code, ErrorCode::NotFound);
             assert!(message.contains("studio (studio)"), "{message}");
-            let Err(Response::Error { code, message }) = start_now(
-                view,
-                &caller,
-                on_host("studio", None, Some(WorktreeBackend::TMUX)),
-                cx,
-            ) else {
-                panic!("tmux on another host is refused");
-            };
-            assert_eq!(code, ErrorCode::Unsupported);
-            assert!(message.contains("herdr-core"), "{message}");
+            // A build without tmux cannot be asked for it.
+            if cfg!(feature = "tmux") {
+                let Err(Response::Error { code, message }) = start_now(
+                    view,
+                    &caller,
+                    on_host("studio", None, Some(WorktreeBackend::TMUX)),
+                    cx,
+                ) else {
+                    panic!("tmux on another host is refused");
+                };
+                assert_eq!(code, ErrorCode::Unsupported);
+                assert!(message.contains("herdr-core"), "{message}");
+            }
             let refused = super::dialog(view, &caller, on_host("studio", None, None), window, cx);
             assert!(
                 matches!(&refused, Response::Error { code: ErrorCode::InvalidRequest, message } if message.contains("--yes")),

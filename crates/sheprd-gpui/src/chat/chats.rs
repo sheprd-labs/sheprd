@@ -141,6 +141,8 @@ pub(crate) struct ChatPane {
     /// The scrollbar's hold and the column its track runs down.
     pub(crate) thumb: super::view::scrollbar::Hold,
     list_snapshots: u64,
+    /// The files an `@` in the draft lists.
+    pub(in crate::chat) mentions: super::mentions::Mentions,
     pub(crate) menu: Option<Menu>,
     /// The search field over a long menu while one is open, with the
     /// subscription that redraws the menu as it changes.
@@ -350,6 +352,7 @@ impl ChatPane {
             list_history: Default::default(),
             list_keys: Vec::new(),
             list_snapshots: 0,
+            mentions: Default::default(),
             menu: None,
             menu_search: None,
             mode_settled: None,

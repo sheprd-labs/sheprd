@@ -8,7 +8,7 @@ use crate::chat::{
 use crate::i18n::fl;
 use crate::{
     SheprdWindow,
-    config::{corners, mix},
+    config::{Theme, corners, mix},
 };
 use gpui::{prelude::*, *};
 
@@ -17,6 +17,70 @@ const INLINE_WIDTH: f32 = 520.;
 
 const INLINE_CATEGORIES: [Category; 3] =
     [Category::Commands, Category::Shortcuts, Category::Skills];
+
+/// The popover a list of completions shows in, over the composer or, on the
+/// welcome view, beneath it.
+pub(in crate::chat::view) struct CompletionFrame {
+    below: bool,
+    long_form: bool,
+    max: Pixels,
+}
+
+impl CompletionFrame {
+    pub(in crate::chat::view) fn new(
+        chat: &ChatPane,
+        below: bool,
+        height: Pixels,
+        cx: &App,
+    ) -> Self {
+        Self {
+            below,
+            long_form: chat.long_form.open,
+            max: super::super::composer::popover_max_height(chat, below, height, px(340.), cx),
+        }
+    }
+
+    /// The popover, found as `id`, with what `fill` puts in it.
+    pub(in crate::chat::view) fn render(
+        self,
+        id: &'static str,
+        theme: &Theme,
+        fill: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    ) -> AnyElement {
+        let panel = div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .max_h(self.max)
+            .rounded(px(corners::CONTROL))
+            .border_1()
+            .border_color(rgb(theme.active))
+            .bg(rgb(theme.surface))
+            .shadow_md()
+            .overflow_hidden();
+        div()
+            .absolute()
+            .when(self.below, |frame| {
+                frame.top_0().max_h_full().flex().flex_col()
+            })
+            .when(!self.below && self.long_form, |frame| frame.bottom(px(66.)))
+            .when(!self.below && !self.long_form, |frame| {
+                frame.bottom(relative(1.))
+            })
+            .left(px(12.))
+            .right(px(12.))
+            .max_w(px(INLINE_WIDTH))
+            .child(fill(panel))
+            .into_any_element()
+    }
+}
 
 fn tab_selector(category: Option<Category>) -> &'static str {
     match category {
@@ -209,82 +273,52 @@ impl SheprdWindow {
             .get(selected)
             .is_some_and(|row| matches!(row, Completion::Shortcut(_)));
         let tabs = self.inline_filter_tabs(chat, all_found, cx);
-        let max = super::super::composer::popover_max_height(chat, below, height, px(340.), cx);
-        div()
-            .absolute()
-            .when(below, |frame| frame.top_0().max_h_full().flex().flex_col())
-            .when(!below && chat.long_form.open, |frame| frame.bottom(px(66.)))
-            .when(!below && !chat.long_form.open, |frame| {
-                frame.bottom(relative(1.))
-            })
-            .left(px(12.))
-            .right(px(12.))
-            .max_w(px(INLINE_WIDTH))
-            .child(
-                div()
-                    .id("chat-shortcuts-popover")
-                    .debug_selector(|| "chat-completions".into())
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .max_h(max)
-                    .rounded(px(corners::CONTROL))
-                    .border_1()
-                    .border_color(rgb(theme.active))
-                    .bg(rgb(theme.surface))
-                    .shadow_md()
-                    .overflow_hidden()
-                    .children(tabs)
-                    .child(
-                        div()
-                            .id("chat-shortcuts-rows")
-                            .debug_selector(|| "chat-completions-rows".into())
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .p(px(4.))
-                            .overflow_y_scroll()
-                            .track_scroll(&chat.palette.scroll)
-                            .children(rows),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "chat-completions-footer".into())
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .px(px(10.))
-                            .py(px(5.))
-                            .border_t_1()
-                            .border_color(rgb(theme.active))
-                            .bg(rgb(chrome_bg))
-                            .text_size(meta_size)
-                            .text_color(rgb(theme.muted))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .truncate()
-                                    .child(fl!("chat-shortcuts-palette-hint-navigate"))
-                                    .when(show_stage_hint, |hints| hints.child(stage_hint())),
-                            )
-                            .child(
-                                div().flex_none().child(fl!(
-                                    "chat-shortcuts-palette-results",
-                                    count = found.len()
-                                )),
-                            ),
-                    ),
-            )
-            .into_any_element()
+        CompletionFrame::new(chat, below, height, cx).render("chat-completions", theme, |panel| {
+            panel
+                .children(tabs)
+                .child(
+                    div()
+                        .id("chat-shortcuts-rows")
+                        .debug_selector(|| "chat-completions-rows".into())
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .p(px(4.))
+                        .overflow_y_scroll()
+                        .track_scroll(&chat.palette.scroll)
+                        .children(rows),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "chat-completions-footer".into())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .border_t_1()
+                        .border_color(rgb(theme.active))
+                        .bg(rgb(chrome_bg))
+                        .text_size(meta_size)
+                        .text_color(rgb(theme.muted))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .truncate()
+                                .child(fl!("chat-shortcuts-palette-hint-navigate"))
+                                .when(show_stage_hint, |hints| hints.child(stage_hint())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(fl!("chat-shortcuts-palette-results", count = found.len())),
+                        ),
+                )
+        })
     }
 }

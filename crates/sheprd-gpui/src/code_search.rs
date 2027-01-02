@@ -10,7 +10,7 @@
 mod rank;
 mod render;
 
-pub(crate) use rank::{Mode, Query, rank};
+pub(crate) use rank::{Hit, Mode, Query, best_paths, rank};
 
 use crate::{
     SheprdWindow,
@@ -21,7 +21,6 @@ use crate::{
     search_input::{Changed, SearchInput},
 };
 use gpui::{prelude::*, *};
-use rank::Hit;
 use std::{
     path::{Path, PathBuf},
     sync::{

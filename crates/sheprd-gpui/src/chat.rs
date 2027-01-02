@@ -43,6 +43,7 @@ mod link;
 mod list;
 mod long_form;
 pub(crate) mod main_ci;
+mod mentions;
 pub(crate) mod message;
 pub(crate) mod models;
 pub(crate) mod modes;

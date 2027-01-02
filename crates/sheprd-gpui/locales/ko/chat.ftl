@@ -45,7 +45,7 @@ chat-first-prompt-go = 첫 프롬프트로 이동
 chat-first-prompt-copied = 첫 프롬프트를 복사했습니다
 
 # 입력창입니다.
-chat-composer-placeholder = 에이전트에게 메시지 보내기 — /로 명령, Shift-Enter로 줄 바꿈
+chat-composer-placeholder = 에이전트에게 메시지 보내기 — /로 명령, @로 파일, Shift-Enter로 줄 바꿈
 chat-composer-closed = 에이전트가 프롬프트를 받을 수 없습니다
 chat-composer-restart = { $agent }이(가) 종료되었습니다. 프롬프트를 보내면 다시 시작합니다
 chat-read-only-hint = 이 대화는 터미널에서 이어 가세요.

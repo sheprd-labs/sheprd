@@ -606,6 +606,7 @@ impl SheprdWindow {
             popovers.push(self.render_chat_menu(chat, &menu, below, height, cx));
         }
         popovers.extend(self.render_chat_palette(chat, below, height, cx));
+        popovers.extend(self.render_chat_mentions(chat, below, height, cx));
         popovers.extend(self.render_chat_drafts(chat, below, height, cx));
         popovers.extend(self.render_chat_picker(chat, below, height, cx));
         popovers.extend(self.render_chat_automations(chat, below, height, cx));

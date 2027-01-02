@@ -313,6 +313,7 @@ impl SheprdWindow {
                                     pane.reset_palette_selection();
                                 }
                             }
+                            this.chat_mention_typed(&pane_id, cx);
                             cx.notify();
                             this.save_chat_draft(&pane_id, cx);
                             this.shared_draft_typed(&pane_id, cx);
@@ -670,7 +671,7 @@ impl SheprdWindow {
     }
 
     /// Keys the composer would otherwise take: Tab and Up/Down choose a
-    /// slash command while some match, and Up/Down recall earlier prompts
+    /// slash command or an `@` file while some match, and Up/Down recall earlier prompts
     /// from an empty composer.
     pub(super) fn chat_capture_key(
         &mut self,
@@ -755,7 +756,8 @@ impl SheprdWindow {
         let empty = field.text().is_empty();
         let key = event.keystroke.key.as_str();
         if matches!(key, "up" | "down" | "tab" | "enter" | "escape")
-            && self.chat_palette_key(pane_id, key, false, window, cx)
+            && (self.chat_mention_key(pane_id, key, cx)
+                || self.chat_palette_key(pane_id, key, false, window, cx))
         {
             cx.stop_propagation();
             window.prevent_default();
