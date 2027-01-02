@@ -172,7 +172,7 @@ impl SheprdWindow {
     }
 
     /// Where the agents' list was last laid out, for tests.
-    #[cfg(all(test, not(target_os = "macos")))]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn agents_cover(&self) -> Option<Bounds<Pixels>> {
         let overlays = self.browser.overlays.borrow();
         let mut drawn = overlays.drawn.iter();

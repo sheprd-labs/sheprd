@@ -476,7 +476,6 @@ impl SheprdWindow {
 
     /// Whether the list draws over the window. Windows and Linux hide pages
     /// under it.
-    #[cfg(not(target_os = "macos"))]
     pub(crate) fn squares_open(&self) -> bool {
         self.overview.squares.open && self.squares_shown()
     }
