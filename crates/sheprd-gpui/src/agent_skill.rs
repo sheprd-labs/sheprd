@@ -9,7 +9,11 @@
 use crate::{config::SkillInstall, state_file};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use sheprd_remote_control::skills::agent_roots;
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 const SKILL: &str = include_str!("../../../skills/herdr-gpui-browser/SKILL.md");
 /// How agents write automations, installed beside the browser skill.
@@ -49,30 +53,6 @@ const ROOTS: [&str; 3] = [CLAUDE, SHARED, ANTIGRAVITY];
 const CLAUDE: &str = ".claude";
 const SHARED: &str = ".agents";
 const ANTIGRAVITY: &str = ".gemini/config";
-/// Directories that show Antigravity runs here. `~/.gemini` alone may only
-/// be Gemini CLI's, which reads the shared one.
-const ANTIGRAVITY_SIGNS: [&str; 3] = [
-    ".gemini/config",
-    ".gemini/antigravity",
-    ".gemini/antigravity-cli",
-];
-
-/// Where skills go under `home`. The shared directory is always used, and
-/// made when missing, so an agent installed later finds them too.
-fn roots(home: &Path) -> Vec<PathBuf> {
-    let mut roots = vec![home.join(SHARED)];
-    if home.join(CLAUDE).is_dir() {
-        roots.push(home.join(CLAUDE));
-    }
-    if ANTIGRAVITY_SIGNS
-        .iter()
-        .any(|sign| home.join(sign).is_dir())
-    {
-        roots.push(home.join(ANTIGRAVITY));
-    }
-    roots
-}
-
 /// A path as one shell word.
 fn shell_word(path: &str) -> String {
     if !path.is_empty()
@@ -251,8 +231,9 @@ pub(crate) fn install(home: &Path, text: &str) -> crate::Result<Vec<PathBuf>> {
 }
 
 /// Installs only the skill `name` under `home`, with this executable's text.
-/// Blocking; run off the UI thread.
-pub(crate) fn install_one(home: &Path, name: &str) -> crate::Result<()> {
+/// Stops between directories once `cancelled`. Blocking; run off the UI
+/// thread.
+pub(crate) fn install_one(home: &Path, name: &str, cancelled: &AtomicBool) -> crate::Result<()> {
     let executable = executable();
     let executable = executable.as_deref();
     let text = match name {
@@ -261,14 +242,27 @@ pub(crate) fn install_one(home: &Path, name: &str) -> crate::Result<()> {
         MODS_NAME => mods_text(executable),
         _ => review_services_text(executable),
     };
-    place(home, name, &text).map(drop)
+    place_cancellable(home, name, &text, cancelled).map(drop)
 }
 
 /// Writes one skill, and the files beside it, into each agent directory used
 /// under `home`.
 fn place(home: &Path, name: &str, text: &str) -> crate::Result<Vec<PathBuf>> {
+    place_cancellable(home, name, text, &AtomicBool::new(false))
+}
+
+fn place_cancellable(
+    home: &Path,
+    name: &str,
+    text: &str,
+    cancelled: &AtomicBool,
+) -> crate::Result<Vec<PathBuf>> {
     let mut placed = Vec::new();
-    for root in roots(home) {
+    for root in agent_roots(home) {
+        if cancelled.load(Ordering::Acquire) {
+            let stopped = std::io::ErrorKind::Interrupted.into();
+            return Err(install_error(&file(&root, name))(stopped));
+        }
         let path = file(&root, name);
         match std::fs::read_to_string(&path) {
             Ok(current) if current == text => {}

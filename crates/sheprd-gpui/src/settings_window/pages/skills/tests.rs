@@ -20,6 +20,7 @@ fn host(target: Option<&str>, names: &[String]) -> Computer {
                     digest: Some("a".repeat(64)),
                     paths: vec!["SKILL.md".into()],
                     managed: false,
+                    partial: false,
                 },
             )
         })
@@ -45,6 +46,7 @@ fn add_sheprd_skills(computer: &mut Computer) {
                 digest: None,
                 paths: vec![],
                 managed: true,
+                partial: false,
             },
         );
     }
@@ -119,6 +121,14 @@ fn sheprds_own_skills_are_listed_everywhere_and_install_where_missing() {
     assert_eq!(page.status(1, name), Status::Missing);
     let change = page.change(&pair(1)).unwrap();
     assert!(change.selected && change.source == Source::Sheprd);
+
+    // One agent there lacks it though the shared copy is present.
+    add_sheprd_skills(&mut page.hosts[1]);
+    assert_eq!(page.status(1, name), Status::Ready);
+    let studio = page.hosts[1].scan.as_mut().unwrap().as_mut().unwrap();
+    studio.skills.get_mut(name).unwrap().partial = true;
+    assert_eq!(page.status(1, name), Status::Missing);
+    assert!(page.change(&pair(1)).is_some());
 
     // Gone from this computer, it is still listed and installs here too.
     page.hosts[0] = host(None, &[]);

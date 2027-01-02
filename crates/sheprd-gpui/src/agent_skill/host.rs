@@ -1,6 +1,6 @@
 //! Sheprd's skills on another machine: what a host gets, and the scripts
 //! that look for them, write them, and take them off. The same rules as on
-//! this computer apply ([`super::roots`]): the shared `~/.agents` is always
+//! this computer apply ([`super::agent_roots`]): the shared `~/.agents` is always
 //! used, and a skill of the same name without this app's marker is the
 //! user's and is left alone.
 use super::{

@@ -66,7 +66,8 @@ fn a_host_lacking_only_the_skills_gets_them() {
         suite::{Status, install_tools},
         survey,
     };
-    let survey = survey::parse("system\tLinux x86_64\ncore\nchats\nmissing-skills\n");
+    let mut survey = survey::parse("system\tLinux x86_64\ncore\nchats\nmissing-skills\n");
+    survey.skills_allowed = true;
     let (tx, rx) = async_channel::bounded(1);
     let mut applied = Vec::new();
     let never = std::sync::atomic::AtomicBool::new(false);

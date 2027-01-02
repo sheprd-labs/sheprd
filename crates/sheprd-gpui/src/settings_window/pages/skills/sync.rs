@@ -189,10 +189,11 @@ pub(super) fn install(
     cancelled: Arc<AtomicBool>,
 ) -> Result<(), Error> {
     let Some(target) = &change.target else {
-        if cancelled.load(Ordering::Acquire) {
-            return Err(Error::Local(skills::Error::Cancelled));
-        }
-        crate::agent_skill::install_one(&crate::config::home()?, &change.name)?;
+        let home = crate::config::home()?;
+        let name = change.name.clone();
+        run_local_cancellable(cancelled, move |flag| {
+            Ok(crate::agent_skill::install_one(&home, &name, &flag))
+        })??;
         return Ok(());
     };
     match &change.source {

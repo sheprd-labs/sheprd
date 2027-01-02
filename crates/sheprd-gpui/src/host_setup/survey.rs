@@ -35,9 +35,11 @@ pub(crate) struct Survey {
     pub(crate) system: String,
     pub(crate) tools: recipe::Tools,
     pub(crate) missing_suite: bool,
-    /// Whether an agent directory lacks one of Sheprd's skills, when they
-    /// may go on hosts at all ([`crate::agent_skill::AgentSkill::on_hosts`]).
+    /// Whether an agent directory lacks one of Sheprd's skills.
     pub(crate) missing_skills: bool,
+    /// Whether the skills may go on hosts at all
+    /// ([`crate::agent_skill::AgentSkill::on_hosts`]); the host does not say.
+    pub(crate) skills_allowed: bool,
     pub(crate) core: bool,
     pub(crate) chats: bool,
     pub(crate) agents: Vec<Agent>,

@@ -47,7 +47,7 @@ impl Localize for Failed {
 }
 
 /// Runs the survey script on `host`. Without `skills`, Sheprd's agent skills
-/// stay off hosts, so lacking them is not reported.
+/// stay off hosts, so they are not offered.
 pub(crate) fn survey(
     host: &Host,
     repos: Option<&[Repo]>,
@@ -58,7 +58,7 @@ pub(crate) fn survey(
     let report = host.capture_within(&script, SURVEY_IDLE, cancelled)?;
     let report = &report[..report.len().min(survey::MAX_REPORT)];
     let mut survey = survey::parse(&String::from_utf8_lossy(report));
-    survey.missing_skills &= skills;
+    survey.skills_allowed = skills;
     Ok(survey)
 }
 

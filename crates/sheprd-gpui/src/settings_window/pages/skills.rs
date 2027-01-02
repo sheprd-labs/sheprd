@@ -151,7 +151,8 @@ impl Page {
                 let count = counts.entry(name.clone()).or_default();
                 if host
                     .inventory()
-                    .is_some_and(|i| i.skills.contains_key(name))
+                    .and_then(|i| i.skills.get(name))
+                    .is_some_and(|skill| !skill.partial)
                 {
                     count.installed += 1;
                 }
@@ -178,6 +179,8 @@ impl Page {
         if self.is_sheprds(name) {
             return match there {
                 None => Status::Missing,
+                // An agent there that reads its own directory lacks it.
+                Some(copy) if copy.partial => Status::Missing,
                 Some(copy) if copy.managed => Status::Ready,
                 // The person's own, or a folder that cannot be read.
                 Some(_) => Status::Blocked,

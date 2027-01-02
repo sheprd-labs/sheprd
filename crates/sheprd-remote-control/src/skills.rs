@@ -9,7 +9,11 @@ use sheprd_client::{
     link::{Refusal, RefusalKind},
     local_path::home_dir,
 };
-use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
 
 pub use sheprd_client::link::ops::{
     SkillEntry, SkillFile, SkillInstalled, SkillInventory, SkillsInstall, SkillsScan,
@@ -147,6 +151,31 @@ impl Capacity {
             .ok_or(Error::CapacityExceeded)?;
         Ok(())
     }
+}
+
+/// Directories that show Antigravity runs on a computer. `~/.gemini` alone may
+/// only be Gemini CLI's, which reads the shared one.
+const ANTIGRAVITY_SIGNS: [&str; 3] = [
+    ".gemini/config",
+    ".gemini/antigravity",
+    ".gemini/antigravity-cli",
+];
+
+/// The agent directories under `home` whose `skills/` Sheprd's own skills go
+/// in: the shared one always, Claude Code's and Antigravity's when they are
+/// there.
+pub fn agent_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![home.join(".agents")];
+    if home.join(".claude").is_dir() {
+        roots.push(home.join(".claude"));
+    }
+    if ANTIGRAVITY_SIGNS
+        .iter()
+        .any(|sign| home.join(sign).is_dir())
+    {
+        roots.push(home.join(".gemini/config"));
+    }
+    roots
 }
 
 /// Validates a top-level skill folder name (`[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}`).

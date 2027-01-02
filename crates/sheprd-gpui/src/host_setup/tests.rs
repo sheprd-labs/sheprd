@@ -164,6 +164,25 @@ fn a_host_gets_what_it_lacks_with_how_it_installs() {
 }
 
 #[test]
+fn the_skills_follow_claude_so_it_gets_them_in_the_same_setup() {
+    let wanted = Wanted {
+        agents: vec![Agent::Claude],
+        repos: vec![repo("code/a", "https://github.com/o/a")],
+    };
+    // The shared skills are there already; Claude's directory is not.
+    let mut survey = survey::parse("system\tLinux x86_64\ncore\nchats\ntool\tnpm\ntool\tcurl\n");
+    survey.skills_allowed = true;
+    let items = |survey: &Survey| {
+        let cells = plan::plan(&wanted, survey).into_iter();
+        cells.skip(2).map(|(item, _)| item).collect::<Vec<_>>()
+    };
+    let claude = Item::Agent(Agent::Claude);
+    assert_eq!(items(&survey), [claude, Item::Skills, Item::Repo(0)]);
+    survey.agents = vec![Agent::Claude];
+    assert_eq!(items(&survey), [claude, Item::Repo(0)]);
+}
+
+#[test]
 fn only_agents_on_the_host_without_a_sign_in_are_asked_for() {
     let wanted = Wanted {
         agents: vec![Agent::Claude, Agent::Codex, Agent::Gemini, Agent::OpenCode],
@@ -543,7 +562,15 @@ fn missing_desktop_offers_one_suite_without_duplicate_helper_installs() {
         assert_eq!(selected, [Item::Suite]);
         // The suite does not bring the skills, so a repair ticks both.
         let report = format!("system\t{system}\nmissing-suite\nmissing-skills\n");
-        let rows = Row::choices(&wanted, &survey::parse(&report));
+        let mut report = survey::parse(&report);
+        let skills = |report: &Survey| {
+            let cells = plan::plan(&wanted, report);
+            cells.iter().any(|(item, _)| *item == Item::Skills)
+        };
+        assert!(!skills(&report), "kept off hosts");
+        report.skills_allowed = true;
+        assert!(skills(&report));
+        let rows = Row::choices(&wanted, &report);
         let picked = rows.iter().filter(|row| row.picked).map(|row| row.item);
         assert_eq!(picked.collect::<Vec<_>>(), [Item::Suite, Item::Skills]);
         let present = survey::parse(&format!("system\t{system}\ncore\nchats\n"));

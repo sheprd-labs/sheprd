@@ -218,7 +218,10 @@ fn every_agent_finds_the_skills_whichever_directories_exist() {
     remove(home.path()).unwrap();
     assert!(!antigravity.exists());
 
-    install_one(home.path(), MODS_NAME).unwrap();
+    let stopped = AtomicBool::new(true);
+    assert!(install_one(home.path(), MODS_NAME, &stopped).is_err());
+    assert!(!file(&home.path().join(SHARED), MODS_NAME).exists());
+    install_one(home.path(), MODS_NAME, &AtomicBool::new(false)).unwrap();
     assert!(file(&home.path().join(SHARED), MODS_NAME).exists());
     assert!(!antigravity.exists());
 }

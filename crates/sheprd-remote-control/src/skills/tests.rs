@@ -391,7 +391,19 @@ fn managed_skill_at_either_end_is_protected() {
     );
     fs::write(src.join("SKILL.md"), &marker).unwrap();
     let entry = scan(&fx.local, true).unwrap().skills[name].clone();
-    assert!(entry.digest.is_none() && entry.managed);
+    assert!(entry.digest.is_none() && entry.managed && !entry.partial);
+    // An agent that reads its own directory lacks it there.
+    for (sign, root) in [
+        (".claude", ".claude"),
+        (".gemini/antigravity-cli", ".gemini/config"),
+    ] {
+        fs::create_dir_all(fx.local.join(sign)).unwrap();
+        assert!(scan(&fx.local, true).unwrap().skills[name].partial);
+        let copy = fx.local.join(root).join("skills").join(name);
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("SKILL.md"), &marker).unwrap();
+        assert!(!scan(&fx.local, true).unwrap().skills[name].partial);
+    }
     assert!(matches!(
         read(&fx.local, name, &"a".repeat(64)),
         Err(Error::ManagedSkill)

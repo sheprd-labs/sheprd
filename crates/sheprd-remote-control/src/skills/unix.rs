@@ -369,17 +369,24 @@ fn inventory(
                         digest: Some(digest),
                         paths,
                         managed: false,
+                        partial: false,
                     },
                 );
             }
             Err(err) if err.is_capacity() || matches!(err, Error::Cancelled) => return Err(err),
             Err(err) => {
+                let managed = matches!(err, Error::ManagedSkill);
+                let partial = managed
+                    && !super::agent_roots(&layout.home)
+                        .iter()
+                        .all(|root| root.join("skills").join(&name).join("SKILL.md").is_file());
                 items.insert(
                     name,
                     SkillEntry {
                         digest: None,
                         paths: Vec::new(),
-                        managed: matches!(err, Error::ManagedSkill),
+                        managed,
+                        partial,
                     },
                 );
             }

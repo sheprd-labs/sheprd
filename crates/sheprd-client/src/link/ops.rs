@@ -456,6 +456,9 @@ pub struct SkillEntry {
     /// the catalog's copies.
     #[serde(default)]
     pub managed: bool,
+    /// Managed, but missing from the directory of another agent there.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// One computer's skill catalog and optional renderer prerequisites.
