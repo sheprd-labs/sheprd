@@ -67,6 +67,7 @@ pub mod watch;
 mod wire;
 mod worker;
 pub mod worktree_rail;
+pub mod worktree_reviews;
 
 pub use agent_manage::{
     AgentInstallStage, AgentInstallStatus, MAX_AGENT_DETAIL_BYTES, MAX_AUTH_CODE_BYTES,
@@ -123,6 +124,10 @@ pub use wire::*;
 pub use worker::{
     AgentClosed, MAX_WORKER_TEXT, StartedChat, StartedWorktree, WorkerMessage, WorkerReport,
     WorkerState,
+};
+pub use worktree_reviews::{
+    MAX_REVIEW_FINDINGS, MAX_WORKTREE_REVIEW_REPORTS, ReviewError, ReviewKind, ReviewReportInput,
+    ReviewSeverity, ReviewStatus, WorktreeReviewFinding, WorktreeReviewReport,
 };
 
 #[cfg(test)]

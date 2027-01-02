@@ -53,7 +53,11 @@ pub const VERSION: u32 = 1;
 /// Revision 24 adds time limits: `Transcript::time_limit`,
 /// `Change::TimeLimit`, `Command::SetTimeLimit`, and
 /// `Command::ExtendTimeLimit`.
-pub const REVISION: u32 = 24;
+/// Revision 25 adds worktree-scoped agent review reports:
+/// `Transcript::worktree_reviews`, `Change::WorktreeReviews`,
+/// `Command::UpsertWorktreeReview`, `Command::SetWorktreeReviewStatus`, and
+/// `Command::RemoveWorktreeReview`.
+pub const REVISION: u32 = 25;
 
 /// The longest prompt a client may send, in bytes.
 pub const MAX_PROMPT_SIZE: usize = 256 * 1024;
@@ -496,6 +500,11 @@ pub enum Command {
         text: String,
         editor: crate::EditorId,
     },
+    /// Clears the initial continuation draft only while untouched and
+    /// owned by this editor. Older programs refuse it as unsupported.
+    DiscardLaunchDraft {
+        editor: crate::EditorId,
+    },
     /// Requests a page of older entries strictly before `before` from the
     /// chat's kept on-disk thread (revision 8) or in-memory transcript.
     LoadHistory {
@@ -538,6 +547,22 @@ pub enum Command {
     /// same worktree (revision 11).
     UpsertWorktreeRailPanel {
         panel: Box<crate::WorktreeRailPanel>,
+    },
+    /// Adds or replaces a worktree-scoped agent review report merged into the
+    /// Review issues rail section across every chat in this worktree (revision 25).
+    UpsertWorktreeReview {
+        report: Box<crate::WorktreeReviewReport>,
+    },
+    /// Updates one finding's status (`open` or `resolved`) in a worktree-scoped
+    /// agent review report (revision 25).
+    SetWorktreeReviewStatus {
+        report_id: String,
+        finding_id: String,
+        status: crate::ReviewStatus,
+    },
+    /// Removes a worktree-scoped agent review report by id (revision 25).
+    RemoveWorktreeReview {
+        id: String,
     },
     /// Removes a worktree-scoped panel by id (revision 11).
     RemoveWorktreeRailPanel {
@@ -760,6 +785,15 @@ pub enum Rejection {
     InvalidRailPanel,
     #[error("the chat already keeps {} rail panels", crate::MAX_RAIL_PANELS)]
     TooManyRailPanels,
+    #[error("the review report is malformed or exceeds size and finding limits")]
+    InvalidReview,
+    #[error("no review report or finding with that id exists")]
+    UnknownReview,
+    #[error(
+        "the worktree already keeps {} review reports",
+        crate::MAX_WORKTREE_REVIEW_REPORTS
+    )]
+    TooManyReviews,
     /// The person declined the guest's prompt.
     #[error("the person declined the guest's prompt")]
     Denied,
