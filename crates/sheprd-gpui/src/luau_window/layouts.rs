@@ -4,6 +4,7 @@
 //! Users can create layouts either from the top-right Layout Switcher (`+ New`) or by
 //! dropping JSON files into `~/.config/sheprd/layouts/` (and optional custom Luau mods
 //! into `~/.config/sheprd/mods/<name>/main.luau`).
+use super::folders::Folder;
 use moonframe::{Data, Handle, Native};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -147,9 +148,21 @@ fn default_true() -> bool {
     true
 }
 
+/// What a message did.
+#[derive(Debug, PartialEq, Eq)]
+enum Handled {
+    Ignored,
+    /// The layouts, or what is wrong with them, changed.
+    Changed,
+    /// The layout with this id was made.
+    Created(String),
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Layouts {
     root: PathBuf,
+    /// Published, with `last_created`, for a person's own copy of an earlier
+    /// shell, which shows a created layout by them.
     created_seq: u64,
     last_created: Option<String>,
     last_error: Option<String>,
@@ -200,28 +213,29 @@ impl Layouts {
         value
     }
 
-    pub(super) fn handle_message(&mut self, message: &Data) -> bool {
+    fn handle_message(&mut self, message: &Data) -> Handled {
         if let Some(create) = message.get("create") {
-            match self.create_layout(create) {
+            return match self.create_layout(create) {
                 Ok(id) => {
                     self.created_seq = self.created_seq.saturating_add(1);
-                    self.last_created = Some(id);
+                    self.last_created = Some(id.clone());
                     self.last_error = None;
+                    Handled::Created(id)
                 }
                 Err(error) => {
                     self.last_error = Some(error);
+                    Handled::Changed
                 }
-            }
-            return true;
+            };
         }
         if let Some(slug) = message.get("delete").and_then(Data::as_str) {
             match self.delete_layout(slug) {
                 Ok(()) => self.last_error = None,
                 Err(error) => self.last_error = Some(error),
             }
-            return true;
+            return Handled::Changed;
         }
-        false
+        Handled::Ignored
     }
 
     fn create_layout(&self, payload: &Data) -> Result<String, String> {
@@ -358,25 +372,24 @@ impl Native for Layouts {
     }
 
     fn receive(&mut self, host: &Handle, _: &str, message: Data) {
-        if self.handle_message(&message) {
-            self.tick(host);
+        match self.handle_message(&message) {
+            Handled::Ignored => {}
+            Handled::Changed => self.tick(host),
+            Handled::Created(id) => {
+                // Listed in every window first, then shown in the one that
+                // asked: from here `send` reaches that one alone.
+                self.tick(host);
+                host.send("shell", Data::map([("layout_created", id.into())]));
+            }
         }
     }
 }
 
-/// Resolves `<config>/sheprd` matching Moonframe's own `XDG_CONFIG_HOME` / `HOME` rules.
+/// The folder Moonframe reads the person's copies and mods from.
 fn default_root() -> PathBuf {
-    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
-        let path = PathBuf::from(xdg);
-        if path.is_absolute() {
-            return path.join(super::NAME);
-        }
-    }
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
-        .join(super::NAME)
+    Folder::Config
+        .find(|name| env::var_os(name))
+        .unwrap_or_else(|| PathBuf::from(".config").join(super::NAME))
 }
 
 fn discover_user_mods(mods_dir: &Path) -> BTreeSet<String> {

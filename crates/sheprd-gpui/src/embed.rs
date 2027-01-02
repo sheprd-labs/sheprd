@@ -1,6 +1,7 @@
 //! The main view, for another GPUI app's window to host. [`prepare`] reads
 //! what [`crate::app`] reads before its event loop, and [`Host`] installs it
-//! and makes the view, on the Local target, in the regions a layout places.
+//! and makes the view, on the target it is given, in the regions a layout
+//! places.
 //!
 //! The host owns the window, so the view registers itself with it (see
 //! `window::main_window`), and what looks for main windows (the control
@@ -37,12 +38,23 @@ use std::time::Duration;
 /// What is read before the event loop; see [`prepare`].
 pub struct Startup {
     appearance: StartupAppearance,
+    /// Where the person's copies of the layout are, when this launch leaves
+    /// them out.
+    #[cfg(feature = "moonframe")]
+    left_out: Option<std::path::PathBuf>,
     stores: Stores,
 }
 
 #[cfg(feature = "moonframe")]
 impl Startup {
-    /// Hands the classic main window's place to the host's own `file`, once.
+    /// The window then says that the layout's copies in `folder` are left out.
+    pub(crate) fn without_copies(mut self, folder: Option<std::path::PathBuf>) -> Self {
+        self.left_out = folder;
+        self
+    }
+
+    /// Hands the main window's place before Moonframe to the host's own
+    /// `file`, once.
     pub(crate) fn carry_window(&self, file: &std::path::Path) -> crate::Result<bool> {
         self.stores.carry_window(file)
     }
@@ -69,6 +81,8 @@ pub fn prepare() -> std::io::Result<Startup> {
     crate::login_env::adopt_config_home();
     Ok(Startup {
         appearance: StartupAppearance::load(Config::load_startup),
+        #[cfg(feature = "moonframe")]
+        left_out: None,
         stores: Stores::load(true)?,
     })
 }
@@ -108,20 +122,12 @@ pub fn keep_menus(refresh: impl Fn(&mut App) + 'static, cx: &mut App) {
     cx.set_global(crate::menus::HostMenus(Rc::new(refresh)));
 }
 
-/// The menu bar's actions the window handles. In a host's window the focus
+/// The menu bar's actions a main window handles. In a host's window the focus
 /// may sit in the host's own layout, outside the window's view, so an action
-/// chosen there reaches no handler: each is sent on from the view's focus,
-/// as if it had been chosen with the view focused.
-fn forward_menu_actions(
-    view: WeakEntity<SheprdWindow>,
-    handle: gpui::AnyWindowHandle,
-    cx: &mut App,
-) {
-    fn forward<A: gpui::Action>(
-        view: WeakEntity<SheprdWindow>,
-        handle: gpui::AnyWindowHandle,
-        cx: &mut App,
-    ) {
+/// chosen there reaches no handler: each is sent on from the front main
+/// window's view, as if it had been chosen with that view focused.
+fn forward_menu_actions(cx: &mut App) {
+    fn forward<A: gpui::Action>(cx: &mut App) {
         thread_local! {
             /// Set while an action is sent on, so one the view does not
             /// handle either comes back here once and stops.
@@ -131,16 +137,25 @@ fn forward_menu_actions(
             if SENDING.get() {
                 return;
             }
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            let focus = view.read(cx).focus.clone();
             let action = action.boxed_clone();
-            SENDING.set(true);
-            let _ = handle.update(cx, |_, window, cx| {
-                focus.dispatch_action(action.as_ref(), window, cx);
+            // A key pressed in the layout comes here while its window is being
+            // updated, and that window cannot be updated again until it is done.
+            cx.defer(move |cx| {
+                let Some(front) = crate::control::main_windows(cx).into_iter().next() else {
+                    return;
+                };
+                let Ok(focus) = front.read(cx).map(|view| view.focus.clone()) else {
+                    return;
+                };
+                SENDING.set(true);
+                let sent = front.handle().update(cx, |_, window, cx| {
+                    focus.dispatch_action(action.as_ref(), window, cx);
+                });
+                SENDING.set(false);
+                if let Err(error) = sent {
+                    tracing::warn!(action = action.name(), %error, "Cannot send the action to the window");
+                }
             });
-            SENDING.set(false);
         });
     }
     use crate::actions::{
@@ -152,23 +167,23 @@ fn forward_menu_actions(
         ShowUpdatePreview, UpdateAllSheprd, ZoomWindow,
     };
     // keep-sorted start
-    forward::<CheckForUpdates>(view.clone(), handle, cx);
-    forward::<Minimize>(view.clone(), handle, cx);
-    forward::<PlaySound>(view.clone(), handle, cx);
-    forward::<RingBellPreview>(view.clone(), handle, cx);
-    forward::<RunCommand>(view.clone(), handle, cx);
-    forward::<SetChatLayout>(view.clone(), handle, cx);
-    forward::<SetLayout>(view.clone(), handle, cx);
-    forward::<SetTabLayout>(view.clone(), handle, cx);
-    forward::<SetUpAllHosts>(view.clone(), handle, cx);
-    forward::<ShowHerdrNotDetected>(view.clone(), handle, cx);
-    forward::<ShowSystemNotificationPreview>(view.clone(), handle, cx);
-    forward::<ShowToastPreview>(view.clone(), handle, cx);
-    forward::<ShowUpdateDownloadPreview>(view.clone(), handle, cx);
-    forward::<ShowUpdateHomebrewPreview>(view.clone(), handle, cx);
-    forward::<ShowUpdatePreview>(view.clone(), handle, cx);
-    forward::<UpdateAllSheprd>(view.clone(), handle, cx);
-    forward::<ZoomWindow>(view, handle, cx);
+    forward::<CheckForUpdates>(cx);
+    forward::<Minimize>(cx);
+    forward::<PlaySound>(cx);
+    forward::<RingBellPreview>(cx);
+    forward::<RunCommand>(cx);
+    forward::<SetChatLayout>(cx);
+    forward::<SetLayout>(cx);
+    forward::<SetTabLayout>(cx);
+    forward::<SetUpAllHosts>(cx);
+    forward::<ShowHerdrNotDetected>(cx);
+    forward::<ShowSystemNotificationPreview>(cx);
+    forward::<ShowToastPreview>(cx);
+    forward::<ShowUpdateDownloadPreview>(cx);
+    forward::<ShowUpdateHomebrewPreview>(cx);
+    forward::<ShowUpdatePreview>(cx);
+    forward::<UpdateAllSheprd>(cx);
+    forward::<ZoomWindow>(cx);
     // keep-sorted end
 }
 
@@ -185,24 +200,36 @@ pub struct Host {
 }
 
 impl Host {
-    /// Makes the view on the Local target. `startup` is what [`prepare`] read,
-    /// `None` when an earlier host already installed it.
-    pub fn new(startup: Option<Startup>, window: &mut Window, cx: &mut App) -> Self {
-        let window_handle = window.window_handle();
+    /// Makes the view on `target`. `startup` is what [`prepare`] read, `None`
+    /// when an earlier host already installed it.
+    pub fn new(
+        startup: Option<Startup>,
+        target: ConnectTarget,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        #[cfg(feature = "moonframe")]
+        let left_out = startup
+            .as_ref()
+            .and_then(|startup| startup.left_out.clone());
         // The first host installs the app, and its view checks for updates
         // as the app's first window does.
         // A secondary app leaves updating to the primary (`instance.rs`).
+        let first = startup.is_some();
         let updater = startup.map(|startup| {
             install(startup, cx);
+            forward_menu_actions(cx);
             // The windows New Window opened beside the main one come back
-            // with it, as in the classic app, once this one is built.
+            // with it once this one is built.
             let others = crate::window_state::WindowState::host_main(window, cx);
+            let shown = target.clone();
             cx.defer(move |cx| {
                 for _ in 0..others {
-                    crate::app::open_additional_window(ConnectTarget::Local, cx);
+                    crate::app::open_additional_window(shown.clone(), cx);
                 }
             });
-            if crate::instance::is_secondary() {
+            // Nor does the demo ever start an updater worker.
+            if crate::instance::is_secondary() || crate::demo::active() {
                 return crate::updater::Updater::default();
             }
             let updates = cx.global::<InitialAppearance>().config.updates;
@@ -213,7 +240,7 @@ impl Host {
         let sound = shared_sound(cx);
         let window = cx.new(|cx| {
             let mut view = SheprdWindow::new(
-                ConnectTarget::Local,
+                target,
                 window,
                 cx,
                 #[cfg(feature = "integration-test")]
@@ -221,14 +248,50 @@ impl Host {
             );
             view.hosted = true;
             view.use_sound(sound);
-            if let Some(updater) = updater {
-                view.updater = updater;
+            view.updater = updater.unwrap_or_else(crate::updater::Updater::secondary);
+            if first {
                 view.note_secondary(cx);
+            } else {
+                // The host keeps the first one's place itself.
+                crate::window_state::WindowState::observe(window, cx);
+            }
+            #[cfg(feature = "moonframe")]
+            if let Some(folder) = left_out {
+                let notice = crate::i18n::fl!(
+                    "window-broken-layout-notice",
+                    folder = folder.display().to_string()
+                );
+                view.show_flash(crate::window::Flash::hint(notice).of_launch(), cx);
             }
             view
         });
-        forward_menu_actions(window.downgrade(), window_handle, cx);
         Self { window }
+    }
+
+    /// Takes the app's updater from a window that closed, if it had it.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn release_updater(&self, cx: &mut App) -> Option<crate::updater::Updater> {
+        self.window.update(cx, |view, _| view.updater.hand_over())
+    }
+
+    /// Has this window run the app's updater, which another one had.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn adopt_updater(&self, updater: crate::updater::Updater, cx: &mut App) {
+        self.window.update(cx, |view, cx| {
+            view.updater = updater;
+            cx.notify();
+        });
+    }
+
+    /// Runs `f` on the main view, in the `window` that shows it.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn with_view<R>(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut SheprdWindow, &mut Window, &mut Context<SheprdWindow>) -> R,
+    ) -> R {
+        self.window.update(cx, |view, cx| f(view, window, cx))
     }
 
     /// The terminals, tabs and pages: everything the regions leave.

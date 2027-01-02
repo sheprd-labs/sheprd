@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark native terminal output and scrolling in both window modes.
+"""Benchmark native terminal output and scrolling.
 
 See docs/moonframe.md for the isolated VM setup and measurement contract.
 """
@@ -103,8 +103,8 @@ class CheckedSandbox(Sandbox):
         return parsed.get("result", parsed)
 
 
-def run_case(args, mode, round_number):
-    destination = Path(args.results) / f"{mode}-{round_number}"
+def run_case(args, round_number):
+    destination = Path(args.results) / f"round-{round_number}"
     destination.mkdir(parents=True, exist_ok=True)
     sandbox = CheckedSandbox(args.herdr, args.trees)
     app = None
@@ -120,9 +120,7 @@ def run_case(args, mode, round_number):
         (destination / "pane-current.json").write_text(json.dumps(current))
         pane = current.get("pane", {}).get("pane_id") or current.get("pane_id") or sandbox.panes[0]
         environment = {**sandbox.app_env(), "GPUI_MEASUREMENTS": "1"}
-        if mode == "moonframe":
-            environment["SHEPRD_MOONFRAME"] = "1"
-        command = [args.app] + (["--classic"] if mode == "classic" else [])
+        command = [args.app]
         log = (destination / "app.log").open("w")
         app = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -221,7 +219,7 @@ def run_case(args, mode, round_number):
                 validate_scroll_positions(positions, start, end)
             subprocess.run(["/usr/sbin/screencapture", "-x", str(destination / f"{phase}.png")], check=True)
             if not frames:
-                raise RuntimeError(f"no frame measurements for {mode} {phase}")
+                raise RuntimeError(f"no frame measurements for {phase}")
             rows[phase] = measurements(samples, start, end, cpu_start, cpu_end)
             rows[phase].update(measurement_start=start, measurement_end=end)
             if phase == "scroll" and args.pixels:
@@ -232,12 +230,12 @@ def run_case(args, mode, round_number):
                 readback = sandbox.run("pane", "read", pane)
                 (destination / f"{phase}-pane.json").write_text(json.dumps(readback))
                 if "BENCH" not in json.dumps(readback):
-                    raise RuntimeError(f"terminal output missing for {mode} {phase}")
+                    raise RuntimeError(f"terminal output missing for {phase}")
                 if round_number == 1:
                     subprocess.run(["/usr/sbin/screencapture", "-x", str(destination / f"{phase}.png")], check=True)
                 sandbox.run("pane", "send-keys", pane, "C-c")
                 time.sleep(1)
-            print(json.dumps({"mode": mode, "round": round_number, "phase": phase, **rows[phase]}), flush=True)
+            print(json.dumps({"round": round_number, "phase": phase, **rows[phase]}), flush=True)
         (destination / "result.json").write_text(json.dumps(rows, indent=2))
     finally:
         for helper in [probe, scroll_process]:
@@ -261,8 +259,6 @@ def main():
     parser.add_argument("--python", default=os.path.realpath(sys.executable))
     parser.add_argument("--results", required=True)
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--modes", nargs="+", choices=["classic", "moonframe"],
-                        default=["classic", "moonframe"])
     parser.add_argument("--start-round", type=int, default=1)
     parser.add_argument("--seconds", type=float, default=12)
     parser.add_argument("--trees", type=int, default=14)
@@ -283,10 +279,8 @@ def main():
     if sum([args.scroll_only, args.steady_only, args.output_only]) > 1:
         parser.error("choose one of --scroll-only, --steady-only, or --output-only")
     for round_number in range(args.start_round, args.rounds + 1):
-        modes = args.modes if round_number % 2 else list(reversed(args.modes))
-        for mode in modes:
-            print(f"starting {mode} round {round_number}", flush=True)
-            run_case(args, mode, round_number)
+        print(f"starting round {round_number}", flush=True)
+        run_case(args, round_number)
 
 
 if __name__ == "__main__":

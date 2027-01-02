@@ -207,7 +207,7 @@
         ],
         [
           "exec",
-          "open ~/Apps/Sheprd.app --args --classic"
+          "open ~/Apps/Sheprd.app"
         ],
         [
           "wait",

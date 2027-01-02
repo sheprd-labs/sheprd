@@ -401,7 +401,7 @@ fn ui(call: Call<UiOp>, cx: &mut App) -> Response {
             if view.hosted {
                 return Response::error(
                     ErrorCode::Unsupported,
-                    "The tour shows in the classic window, not in Moonframe",
+                    "The welcome tour does not show in the main window yet",
                 );
             }
             if !view.open_tour(chapter, window, cx) {

@@ -3,41 +3,19 @@ use super::*;
 use std::fs;
 
 #[cfg(unix)]
-fn var<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
-    |name| {
-        set.iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.into())
-    }
-}
-
-#[cfg(unix)]
 #[test]
-fn folders_are_found_by_moonframes_own_rule() {
-    let home = [("HOME", "/home/me")];
+fn the_windows_place_is_in_moonframes_state_folder() {
+    let home = |name: &str| (name == "HOME").then(|| "/home/me".into());
     assert_eq!(
-        window_file(var(&home)),
+        window_file(&[], home),
         Some("/home/me/.local/state/sheprd/window.json".into())
     );
-    assert_eq!(
-        user_folder(var(&home)),
-        Some("/home/me/.config/sheprd".into())
-    );
-    let xdg = [
-        ("HOME", "/home/me"),
-        ("XDG_CONFIG_HOME", "/xdg/config"),
-        ("XDG_STATE_HOME", "/xdg/state"),
-    ];
-    assert_eq!(
-        window_file(var(&xdg)),
-        Some("/xdg/state/sheprd/window.json".into())
-    );
-    assert_eq!(user_folder(var(&xdg)), Some("/xdg/config/sheprd".into()));
-    // Moonframe ignores a relative one, as the specification says to.
-    let relative = [("HOME", "/home/me"), ("XDG_STATE_HOME", "state")];
-    assert_eq!(window_file(var(&relative)), window_file(var(&home)));
-    // Windows sets none of them: nothing to carry the place to.
-    assert_eq!(window_file(var(&[("USERPROFILE", "/users/me")])), None);
+    assert_eq!(window_file(&[], |_| None), None);
+    // Nor does a second window that outlives the first replace the place there.
+    for args in [&[NO_USER][..], &[NO_USER, LAYOUT_RECOVERY]] {
+        let args: Vec<OsString> = args.iter().map(Into::into).collect();
+        assert_eq!(window_file(&args, home), None);
+    }
 }
 
 #[test]
@@ -94,4 +72,21 @@ fn a_check_that_never_ends_holds_the_launch_no_longer_than_its_wait() {
     let stuck = finish(start("exec sleep 30"), Duration::from_millis(50)).unwrap();
     assert_eq!(stuck, None);
     assert!(asked.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn only_a_launch_that_could_not_draw_the_copies_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("main.luau"), "").unwrap();
+    let says = |args: &[&str]| {
+        let args: Vec<OsString> = args.iter().map(Into::into).collect();
+        recovered_from(&args, Some(folder.path().to_owned())).is_some()
+    };
+    assert!(says(&["--no-user", "--layout-recovery"]));
+    // The person left them out, and nothing may be wrong with them.
+    assert!(!says(&["--no-user"]));
+    assert!(!says(&["--new-instance"]));
+    assert!(!says(&[]));
+    // Already without them: never checked or started again.
+    assert!(relaunch_without_copies(&[NO_USER.into()]).is_none());
 }

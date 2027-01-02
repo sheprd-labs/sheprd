@@ -1,6 +1,6 @@
 ---
 name: screencast
-description: Make a short narrated video screencast of a Sheprd feature, recorded in a virtual Mac, voiced by ElevenLabs in English and French, in the classic and Moonframe windows, with a captioned cut for Twitter/X and an .srt for YouTube. Use when the user asks for a screencast, demo video, feature video, or a clip of what a release adds for Twitter/X, YouTube, or the website.
+description: Make a short narrated video screencast of a Sheprd feature, recorded in a virtual Mac, voiced by ElevenLabs in English and French, with a captioned cut for Twitter/X and an .srt for YouTube. Use when the user asks for a screencast, demo video, feature video, or a clip of what a release adds for Twitter/X, YouTube, or the website.
 ---
 
 # Feature screencasts
@@ -85,8 +85,7 @@ python3 scripts/screencast/screencast.py scripts/screencast/features/NAME.json \
 ```
 
 The key lives in the `.envrc` of the checkout that made the first videos;
-copy that line, never print the key. Defaults: both windows
-(`--window classic,moonframe`), English and French, River in English and
+copy that line, never print the key. Defaults: English and French, River in English and
 Julien in French (`scripts/screencast/README.md`, Voices). Spoken lines are
 cached, so re-renders cost no characters.
 

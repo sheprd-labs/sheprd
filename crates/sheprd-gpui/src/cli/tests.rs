@@ -264,6 +264,9 @@ fn connection_selection() {
         matches!(LaunchOptions::parse(["--dev"]).unwrap().target, ConnectTarget::Session { name, development: true } if name == "default")
     );
     assert!(
+        matches!(LaunchOptions::parse(["--session", "work", "--dev-session"]).unwrap().target, ConnectTarget::Session { name, development: true } if name == "work")
+    );
+    assert!(
         matches!(LaunchOptions::parse(["--session", "test"]).unwrap().target, ConnectTarget::Session { name, development: false } if name == "test")
     );
     assert!(matches!(

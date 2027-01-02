@@ -2,7 +2,7 @@
 
 A plugin adds to Sheprd's Moonframe window, or takes the place of a part of
 it, without changing Sheprd. It is a [Moonframe package][moonframe]: a folder
-of sandboxed Luau that describes what to draw. The classic window loads none.
+of sandboxed Luau that describes what to draw.
 
 [Mods](mods.md) are Sheprd's older way to do this and keep working. Herdr's
 plugins are something else: Herdr runs those, and Sheprd shows what they

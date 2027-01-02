@@ -387,3 +387,27 @@ fn double_clicking_a_workspace_in_hosted_window_focuses_and_preselects_title(
         );
     });
 }
+
+/// A key bound in the host's layout, such as New Window's, runs while GPUI is
+/// updating the window the action is then sent to.
+#[gpui::test]
+fn an_action_from_the_hosts_layout_reaches_the_main_view(cx: &mut TestAppContext) {
+    let (main, cx) = hosted(Region::Worktrees, cx);
+    main.update_in(cx, |_, window, cx| {
+        crate::window::main_window::MainWindow::register(window, cx);
+    });
+    let layout = cx.update(|window, cx| {
+        forward_menu_actions(cx);
+        let layout = cx.focus_handle();
+        window.focus(&layout, cx);
+        layout
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let shown = cx.read(|cx| main.read(cx).sidebar_visible);
+    cx.dispatch_action(crate::RunCommand {
+        command: crate::controls::Command::ToggleSidebar,
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| main.read(cx).sidebar_visible), !shown);
+    cx.update(|window, _| assert!(layout.is_focused(window)));
+}

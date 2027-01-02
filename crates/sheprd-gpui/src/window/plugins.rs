@@ -10,8 +10,8 @@ use gpui::Context;
 const SHOW: &str = "moonframe::ShowPlugins";
 
 impl SheprdWindow {
-    /// Opens the plugins of a Moonframe window. The classic window loads
-    /// none, which its Settings say.
+    /// Opens the plugins of a Moonframe window. A build without Moonframe
+    /// loads none, which its Settings say.
     pub(crate) fn open_plugins(&mut self, cx: &mut Context<Self>) {
         if !self.hosted {
             open_plugins(cx.weak_entity(), cx);

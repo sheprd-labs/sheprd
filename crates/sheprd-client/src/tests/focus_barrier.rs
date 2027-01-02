@@ -294,10 +294,17 @@ fn reboot_and_cancellation_drop_a_refused_activation() {
                 Err(Error::SnapshotIdentity)
             ));
         } else {
+            // Time for the refusal to arrive, so there is one to drop.
+            silent(&mut server);
             client.handle.disconnect();
             worker.join().unwrap().unwrap();
         }
-        assert_eq!(server.read(&mut [0]).unwrap(), 0);
+        // Nothing more was sent. Linux resets a socket closed with a message
+        // still unread, which a loaded machine can leave there.
+        match server.read(&mut [0]) {
+            Ok(read) => assert_eq!(read, 0),
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionReset),
+        }
         assert!(client.events.try_recv().is_err());
     }
 }

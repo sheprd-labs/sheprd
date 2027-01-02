@@ -10,6 +10,23 @@ mod progress;
 mod reasons;
 
 #[test]
+fn the_updater_handed_over_keeps_its_work_and_is_handed_over_once() {
+    let mut first = Updater::default();
+    first.state = State::Checking;
+    first.generation = 7;
+    let stopped = first.stopped.clone();
+    let taken = first.hand_over();
+    assert!(first.hand_over().is_none());
+    drop(first);
+    assert!(
+        !stopped.load(Ordering::Acquire),
+        "the window that closed stopped the worker"
+    );
+    assert!(taken.is_some_and(|taken| taken.state == State::Checking && taken.generation == 7));
+    assert!(stopped.load(Ordering::Acquire));
+}
+
+#[test]
 fn homebrew_work_is_never_cancelled_and_a_relaunch_only_quits() -> Result<(), Failure> {
     let mut updater = Updater::default();
     for state in [

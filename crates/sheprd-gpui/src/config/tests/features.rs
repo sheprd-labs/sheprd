@@ -17,9 +17,7 @@ fn every_listed_feature_reads_its_own_key() -> anyhow::Result<()> {
         let value = !defaults.enabled(feature);
         let config = Config::parse(&format!("[features]\n{} = {value}", feature.key()))?;
         for &other in Feature::ALL {
-            // The Moonframe window brings its layout switcher along.
-            let follows = feature == Feature::MoonframeWindow && other == Feature::MoonframeLayouts;
-            let expected = if other == feature || follows {
+            let expected = if other == feature {
                 value
             } else {
                 defaults.enabled(other)
@@ -44,57 +42,30 @@ fn feature_preferences_write_under_the_features_table() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Files written while the window could be chosen still load, warn of nothing,
+/// and keep the layout switcher that asking for Moonframe turned on.
 #[test]
-fn the_moonframe_window_is_the_default_without_its_switcher() -> anyhow::Result<()> {
-    for text in ["", "[features]", "[features]\nqa_menu = true"] {
-        let features = Config::parse(text)?.features;
-        // Windows waits for Moonframe to find its folders there.
-        assert_eq!(features.moonframe_window, !cfg!(windows), "{text:?}");
-        assert!(!features.moonframe_layouts, "{text:?}");
+fn the_retired_window_choice_leaves_only_its_layout_switcher() -> anyhow::Result<()> {
+    for (text, layouts) in [
+        ("", false),
+        ("[features]", false),
+        ("[features]\nmoonframe_window = false", false),
+        ("[features]\nmoonframe_window = true", true),
+        (
+            "[features]\nmoonframe_window = true\nmoonframe_layouts = false",
+            false,
+        ),
+        (
+            "[features]\nmoonframe_window = false\nmoonframe_layouts = true",
+            true,
+        ),
+    ] {
+        let config = Config::parse(text)?;
+        assert_eq!(config.features.moonframe_layouts, layouts, "{text:?}");
+        assert!(!config.features.moonframe_tools, "{text:?}");
+        assert!(config.unknown_keys.is_empty(), "{text:?}");
     }
-    let classic = Config::parse("[features]\nmoonframe_window = false")?;
-    assert!(!classic.features.moonframe_window);
-    assert!(!classic.features.moonframe_layouts);
-    let config = Config::parse("[features]\nmoonframe_window = true")?;
-    assert!(config.features.moonframe_window);
-    assert!(config.features.moonframe_layouts);
-    let without = Config::parse("[features]\nmoonframe_window = true\nmoonframe_layouts = false")?;
-    assert!(!without.features.moonframe_layouts);
-    assert!(!Config::parse("")?.features.moonframe_layouts);
-    assert!(!config.features.moonframe_tools);
-    let layouts = Config::parse("[features]\nmoonframe_layouts = true")?;
-    assert!(layouts.features.moonframe_layouts);
     Ok(())
-}
-
-#[cfg(feature = "moonframe")]
-#[test]
-fn a_file_that_does_not_load_still_names_the_window_its_owner_keeps() {
-    use crate::config::features::moonframe_window_in;
-    let broken = "font_size = = 3\n[features]\nmoonframe_window = false # mine\n";
-    assert!(Config::parse(broken).is_err());
-    assert_eq!(moonframe_window_in(broken), Some(false));
-    assert_eq!(
-        moonframe_window_in("features.moonframe_window=true\n["),
-        Some(true)
-    );
-    for classic in [
-        "features = { moonframe_window = false }",
-        "features = { qa_menu = true, \"moonframe_window\" = false } # mine",
-        "[features]\n\"moonframe_window\" = false",
-        "[features]\n'moonframe_window'=false",
-        "\"features\" . moonframe_window = false",
-    ] {
-        assert_eq!(moonframe_window_in(classic), Some(false), "{classic:?}");
-    }
-    for silent in [
-        "",
-        "# moonframe_window = false",
-        "moonframe_window = maybe",
-        "moonframe_windows = false",
-    ] {
-        assert_eq!(moonframe_window_in(silent), None, "{silent:?}");
-    }
 }
 
 /// Each Cargo feature of this crate that adds something users see, the
@@ -110,7 +81,6 @@ const SWITCHED: &[(&str, &str, bool)] = &[
     ("daytona", "cloud_daytona", cfg!(feature = "daytona")),
     ("diagram", "chat_diagrams", cfg!(feature = "diagram")),
     ("mcp", "mcp", cfg!(feature = "mcp")),
-    ("moonframe", "moonframe_window", cfg!(feature = "moonframe")),
     (
         "opensandbox",
         "cloud_opensandbox",
@@ -135,6 +105,10 @@ const BUILD_ONLY: &[(&str, &str)] = &[
     (
         "moondata",
         "development dashboard over Studio’s local runtime",
+    ),
+    (
+        "moonframe",
+        "the window itself; there is no other to choose",
     ),
     (
         "moonframe-capture",

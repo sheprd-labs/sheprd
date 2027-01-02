@@ -1,4 +1,4 @@
-use super::super::{TERMINAL_CONTEXT, terminal_keys};
+use super::super::{TERMINAL_CONTEXT, window_keys};
 use moonframe::gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions};
 
 actions!(toolkit, [NextControl]);
@@ -11,7 +11,7 @@ fn keymap() -> Keymap {
         // Moonframe's New Window, off macOS.
         KeyBinding::new("ctrl-n", NextControl, Some("MoonframeApp")),
     ];
-    bindings.extend(terminal_keys());
+    bindings.extend(window_keys());
     Keymap::new(bindings)
 }
 
@@ -39,6 +39,30 @@ fn tab_and_ctrl_n_reach_the_terminal_rather_than_the_window() {
 }
 
 #[test]
+fn new_window_from_the_layout_is_sheprds() {
+    let keymap = keymap();
+    let key = if cfg!(target_os = "macos") {
+        "cmd-n"
+    } else {
+        "ctrl-n"
+    };
+    let input: Vec<Keystroke> = Keystroke::parse(key).into_iter().collect();
+    let stack: Vec<KeyContext> = ["Root", "MoonframeApp"]
+        .iter()
+        .filter_map(|context| KeyContext::parse(context).ok())
+        .collect();
+    let (bindings, _) = keymap.bindings_for_input(&input, &stack);
+    let new_window = crate::RunCommand {
+        command: crate::controls::Command::NewWindow,
+    };
+    assert!(
+        bindings
+            .first()
+            .is_some_and(|binding| binding.action().partial_eq(&new_window))
+    );
+}
+
+#[test]
 fn tab_still_moves_focus_outside_sheprds_regions() {
     assert_eq!(bound(&keymap(), "tab", &["Root", "MoonframeApp"]), 1);
 }
@@ -60,7 +84,7 @@ fn a_saved_ctrl_n_command_wins_over_the_terminal_fallback(cx: &mut gpui::TestApp
         // Moonframe installs New Window, then host() adds its fallback
         // before Host::new installs Sheprd's configured commands.
         cx.bind_keys([KeyBinding::new("ctrl-n", NextControl, Some("MoonframeApp"))]);
-        cx.bind_keys(terminal_keys());
+        cx.bind_keys(window_keys());
         crate::bind_keys(cx);
 
         let stack = ["Root", "MoonframeApp", TERMINAL_CONTEXT]

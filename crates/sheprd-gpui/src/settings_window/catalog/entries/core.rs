@@ -439,7 +439,6 @@ pub(super) const CORE: &[Entry] = &[
     feature(Feature::McpMachines),
     feature(Feature::MoonframeLayouts),
     feature(Feature::MoonframeTools),
-    feature(Feature::MoonframeWindow),
     feature(Feature::OnboardingTour),
     #[cfg(feature = "prometheus")]
     feature(Feature::Prometheus),

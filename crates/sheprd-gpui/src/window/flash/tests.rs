@@ -265,3 +265,16 @@ fn pointer_hover_replacement_leave_and_click_drive_the_flash_capsule(cx: &mut Te
         assert_eq!(leaving.text, "Copied");
     });
 }
+
+#[gpui::test]
+fn a_flash_of_the_launch_outlasts_a_connection_starting_over(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(fixture_window);
+    view.update(cx, |view, cx| {
+        view.show_flash(Flash::warning("full").sticky(), cx);
+        view.reset_selected(cx);
+        assert!(view.flash.is_none());
+        view.show_flash(Flash::hint("another Sheprd is running").of_launch(), cx);
+        view.reset_selected(cx);
+        assert!(view.flash.is_some());
+    });
+}

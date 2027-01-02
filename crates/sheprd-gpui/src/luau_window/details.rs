@@ -4,14 +4,15 @@
 use moonframe::{Data, Handle, Native};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-pub(super) type Scope = Arc<Mutex<Option<String>>>;
+/// The folder each window's Details shows, by the window's number.
+pub(super) type Scopes = Arc<Mutex<BTreeMap<u64, Option<String>>>>;
 
 /// How often an unchanged folder is read again. The provider ticks more often
 /// (its `provider.toml` interval) only to notice another focused worktree,
@@ -22,12 +23,45 @@ const GIT_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default)]
 pub(super) struct Details {
-    pub(super) scope: Scope,
-    current: Option<String>,
+    pub(super) scopes: Scopes,
+    windows: BTreeMap<u64, Browsed>,
+}
+
+/// What Details can show: a folder, and where in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Folder {
+    root: Option<String>,
     repository: String,
     directory: String,
+}
+
+impl Folder {
+    fn read(&self) -> Value {
+        let mut value = self.root.as_deref().map_or(Value::Null, |root| {
+            snapshot(root, &self.repository, &self.directory, GIT_BUDGET)
+        });
+        super::budget::fit(&mut value);
+        value
+    }
+}
+
+/// What one window's Details shows.
+#[derive(Clone, Default)]
+struct Browsed {
+    folder: Folder,
     last: Option<Value>,
+    /// `None` once it shows another folder, until that is read.
     read_at: Option<Instant>,
+}
+
+/// The folder whose reading has waited longest, if any is due. One a tick, for
+/// every window on it: clicks wait for no more than that one read.
+fn next_due(windows: &BTreeMap<u64, Browsed>, now: Instant) -> Option<Folder> {
+    windows
+        .values()
+        .filter(|browsed| browsed.due(now))
+        .min_by_key(|browsed| browsed.read_at)
+        .map(|browsed| browsed.folder.clone())
 }
 
 impl Native for Details {
@@ -37,17 +71,59 @@ impl Native for Details {
     }
 
     fn tick(&mut self, host: &Handle) {
-        let scope = self.scope.lock().ok().and_then(|scope| scope.clone());
-        if self.due(scope, Instant::now()) {
-            self.read(host);
+        let Some(scopes) = self.scopes.lock().ok().map(|scopes| scopes.clone()) else {
+            return;
+        };
+        self.windows.retain(|window, _| scopes.contains_key(window));
+        for (window, scope) in scopes {
+            self.windows.entry(window).or_default().show(scope);
+        }
+        let Some(folder) = next_due(&self.windows, Instant::now()) else {
+            return;
+        };
+        let value = folder.read();
+        for (window, browsed) in &mut self.windows {
+            if browsed.folder == folder {
+                browsed.take(host, *window, &value);
+            }
         }
     }
 
     fn receive(&mut self, host: &Handle, _: &str, message: Data) {
+        // Only the window the click was in browses.
+        if let Some(window) = host.origin().window()
+            && let Some(browsed) = self.windows.get_mut(&window)
+        {
+            browsed.receive(host, window, &message);
+        }
+    }
+}
+
+impl Browsed {
+    /// Turns to the folder `root`, whose browsing starts over if it is another.
+    fn show(&mut self, root: Option<String>) {
+        if root != self.folder.root {
+            self.folder = Folder {
+                root,
+                ..Folder::default()
+            };
+            self.read_at = None;
+        }
+    }
+
+    /// Whether to read the folder now: at once for another folder, and
+    /// otherwise every [`REFRESH`].
+    fn due(&self, now: Instant) -> bool {
+        self.read_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= REFRESH)
+    }
+
+    /// Does what `window`'s Details asks.
+    fn receive(&mut self, host: &Handle, window: u64, message: &Data) {
         let Some(scope) = message.get("scope").and_then(Data::as_str) else {
             return;
         };
-        if self.current.as_deref() != Some(scope) {
+        if self.folder.root.as_deref() != Some(scope) {
             return;
         }
         if let Some(path) = message
@@ -65,45 +141,27 @@ impl Native for Details {
             .and_then(Data::as_str)
             .filter(|s| s.len() <= 4096)
         {
-            repo.clone_into(&mut self.repository);
+            repo.clone_into(&mut self.folder.repository);
         } else if let Some(dir) = message.get("directory").and_then(Data::as_str).filter(|s| {
             s.len() <= 4096
                 && Path::new(s)
                     .components()
                     .all(|c| matches!(c, Component::Normal(_)))
         }) {
-            dir.clone_into(&mut self.directory);
+            dir.clone_into(&mut self.folder.directory);
         } else {
             return;
         }
-        self.read(host);
-    }
-}
-
-impl Details {
-    /// Whether to read the folder now: at once for another folder (whose
-    /// browsing starts over), and otherwise every [`REFRESH`].
-    fn due(&mut self, scope: Option<String>, now: Instant) -> bool {
-        if scope != self.current {
-            self.current = scope;
-            self.repository.clear();
-            self.directory.clear();
-            return true;
-        }
-        self.read_at
-            .is_none_or(|at| now.saturating_duration_since(at) >= REFRESH)
+        self.take(host, window, &self.folder.read());
     }
 
-    /// Reads the current folder, and publishes it if anything changed.
-    fn read(&mut self, host: &Handle) {
-        let mut value = self.current.as_deref().map_or(Value::Null, |root| {
-            snapshot(root, &self.repository, &self.directory, GIT_BUDGET)
-        });
+    /// Publishes `value`, just read from the folder, to `window` if anything
+    /// changed.
+    fn take(&mut self, host: &Handle, window: u64, value: &Value) {
         self.read_at = Some(Instant::now());
-        super::budget::fit(&mut value);
-        if self.last.as_ref() != Some(&value) {
-            host.publish_json(&value);
-            self.last = Some(value);
+        if self.last.as_ref() != Some(value) {
+            host.publish_json_to(window, value);
+            self.last = Some(value.clone());
         }
     }
 }

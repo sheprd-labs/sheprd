@@ -13,6 +13,7 @@ mod product;
 mod progress;
 mod quota;
 mod reason;
+mod restart;
 mod schedule;
 pub use authorize::Credential;
 pub use channel::UpdateChannel;
@@ -22,6 +23,7 @@ pub use product::{Placement, Product};
 pub use progress::Progress;
 pub use quota::{AnonymousQuota, anonymous_quota};
 pub use reason::{Disabled, Failure};
+pub use restart::{LAYOUT_RECOVERY, NO_USER};
 #[cfg(unix)]
 mod brew;
 #[cfg(unix)]
@@ -289,6 +291,16 @@ impl Updater {
         let mut updater = Self::default();
         updater.state = State::Disabled(Disabled::Secondary);
         updater
+    }
+
+    /// Gives up the app's updater, with any work under way, for another window
+    /// to go on with: this one is an additional window's from then on. `None`
+    /// when it was one already.
+    pub fn hand_over(&mut self) -> Option<Self> {
+        match self.state {
+            State::Disabled(Disabled::Secondary) => None,
+            _ => Some(std::mem::replace(self, Self::secondary())),
+        }
     }
 
     pub fn start(channel: UpdateChannel) -> Self {

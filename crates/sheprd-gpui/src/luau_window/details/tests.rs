@@ -198,24 +198,86 @@ fn reveal_paths_stay_inside_the_focused_folder() -> anyhow::Result<()> {
 
 #[test]
 fn another_focused_folder_is_read_at_once_and_an_unchanged_one_every_refresh() {
-    let mut details = Details::default();
+    let mut details = Browsed::default();
     let start = Instant::now();
-    let alpha = Some("/alpha".to_owned());
-    assert!(details.due(alpha.clone(), start));
+    details.show(Some("/alpha".to_owned()));
+    assert!(details.due(start));
     details.read_at = Some(start);
-    details.repository = "/alpha/repo".into();
-    details.directory = "src".into();
+    details.folder.repository = "/alpha/repo".into();
+    details.folder.directory = "src".into();
 
     let soon = start + Duration::from_millis(250);
-    assert!(!details.due(alpha.clone(), soon));
+    details.show(Some("/alpha".to_owned()));
+    assert!(!details.due(soon));
+    assert_eq!(details.folder.directory, "src");
     // A click on another worktree must not wait for the refresh.
-    assert!(details.due(Some("/beta".to_owned()), soon));
-    assert_eq!(details.current.as_deref(), Some("/beta"));
-    assert!(details.repository.is_empty() && details.directory.is_empty());
+    details.show(Some("/beta".to_owned()));
+    assert!(details.due(soon));
+    let beta = Folder {
+        root: Some("/beta".to_owned()),
+        ..Folder::default()
+    };
+    assert_eq!(details.folder, beta);
 
     details.read_at = Some(soon);
-    assert!(!details.due(Some("/beta".to_owned()), soon + REFRESH / 2));
-    assert!(details.due(Some("/beta".to_owned()), soon + REFRESH));
+    assert!(!details.due(soon + REFRESH / 2));
+    assert!(details.due(soon + REFRESH));
+}
+
+#[test]
+fn the_folder_that_waited_longest_is_read_next() {
+    let start = Instant::now();
+    let shown = |root: &str, read_at| {
+        let mut browsed = Browsed::default();
+        browsed.show(Some(root.to_owned()));
+        browsed.read_at = read_at;
+        browsed
+    };
+    let mut windows = BTreeMap::from([
+        (1, shown("/alpha", Some(start + Duration::from_secs(1)))),
+        (2, shown("/beta", Some(start))),
+        (3, shown("/gamma", None)),
+    ]);
+    let next = |windows: &BTreeMap<u64, Browsed>, now| {
+        next_due(windows, now).and_then(|folder| folder.root)
+    };
+    let later = start + REFRESH * 2;
+    assert_eq!(next(&windows, later).as_deref(), Some("/gamma"));
+    windows.remove(&3);
+    assert_eq!(next(&windows, later).as_deref(), Some("/beta"));
+    assert_eq!(next(&windows, start), None);
+}
+
+#[test]
+fn windows_on_one_folder_share_its_read() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().to_string_lossy().into_owned();
+    let mut details = Details::default();
+    if let Ok(mut scopes) = details.scopes.lock() {
+        scopes.extend([(1, Some(root.clone())), (2, Some(root)), (3, None)]);
+    }
+    let published = Arc::new(Mutex::new(0));
+    let count = published.clone();
+    let host = Handle::new(
+        "sheprd_details",
+        tmp.path(),
+        Data::Nil,
+        Arc::new(move |_| {
+            if let Ok(mut count) = count.lock() {
+                *count += 1;
+            }
+        }),
+    );
+    let read = |details: &Details| -> Vec<u64> {
+        let read = details.windows.iter().filter(|(_, b)| b.read_at.is_some());
+        read.map(|(window, _)| *window).collect()
+    };
+    details.tick(&host);
+    assert_eq!(read(&details), [1, 2]);
+    details.tick(&host);
+    assert_eq!(read(&details), [1, 2, 3]);
+    assert_eq!(published.lock().ok().as_deref(), Some(&3));
+    Ok(())
 }
 
 #[test]

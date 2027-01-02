@@ -1,30 +1,31 @@
 //! All of Sheprd in a window Moonframe lays out from `moonframe/app/main.luau`:
-//! release builds include the `moonframe` feature. A plain launch opens this
-//! window unless the user keeps the classic one. See [`wanted`].
+//! release builds include the `moonframe` feature. Every launch of the app
+//! opens this window; see [`opens`].
 //! Release builds run the layout compiled into the binary; `moonframe-studio`
 //! reads it from this checkout instead, so saving a file reloads it.
 
 use {
-    crate::embed::{Action, Host, HostedState, Region, Sizes, Stamp, Startup},
-    async_channel::{Receiver, Sender, bounded},
-    futures_lite::future::or,
+    crate::{
+        cli::{LaunchMode, LaunchOptions},
+        embed::{Action, Host, HostedState, Region, Sizes},
+    },
     moonframe::{
-        Data, Handle, HostView, Moonframe, Native, ViewInit,
+        Data, Handle, HostView, Moonframe, Native, OptionTakes, ViewInit,
         gpui_kit::{component::window_paddings, prelude::*, *},
     },
     serde_json::Value,
+    sheprd_client::ConnectTarget,
     std::{
-        cell::RefCell,
         process::ExitCode,
-        rc::Rc,
         sync::{Arc, Mutex},
-        time::{Duration, Instant},
+        time::Duration,
     },
 };
 
 mod agent_tools;
 mod budget;
 mod details;
+mod folders;
 mod layouts;
 mod material;
 mod messages;
@@ -33,17 +34,21 @@ mod new_worktree;
 mod permissions;
 mod switch;
 mod theme;
+mod windows;
 
 use messages::action;
-
-pub(crate) use agent_tools::run_helper;
-pub(crate) use switch::{broken_layout, is_check};
+use windows::{Lines, Windows};
+pub(crate) use {
+    agent_tools::run_helper,
+    switch::{is_check, relaunch_without_copies},
+    windows::{open_another, runs},
+};
 
 /// Moonframe's name for the app, which names its folders: `~/.config/sheprd`
 /// (the user's copies of the layout's files), `~/.cache/sheprd` (the layout
 /// written out to run) and `~/.local/state/sheprd` (where the window was, and
-/// each mod's state). The classic window's place is under `herdr`; it is copied
-/// here once ([`switch::carry_window`]) and never written back. Moonframe finds
+/// each mod's state). The place the window had before Moonframe is under `herdr`; it is
+/// copied here once ([`switch::carry_window`]) and never written back. Moonframe finds
 /// these through `HOME` or the XDG variables, which Windows does not set for
 /// apps it starts.
 const NAME: &str = "sheprd";
@@ -65,37 +70,37 @@ const ACTION_QUEUE: usize = 64;
 #[derive(Clone, Default)]
 struct Feed {
     handle: Arc<Mutex<Option<Handle>>>,
-    wake: Option<Sender<()>>,
+    lines: Lines,
 }
 
 impl Feed {
-    fn new(wake: Sender<()>) -> Self {
+    fn new(lines: Lines) -> Self {
         Self {
             handle: Arc::default(),
-            wake: Some(wake),
+            lines,
         }
     }
 
-    /// Whether the provider has started and took `state`.
-    fn publish(&self, state: &Value) -> bool {
+    /// Whether the provider has started and took `state` for `window`'s mods.
+    fn publish(&self, window: u64, state: &Value) -> bool {
         let Ok(handle) = self.handle.lock() else {
             return false;
         };
         let Some(handle) = handle.as_ref() else {
             return false;
         };
-        handle.publish_json(state);
+        handle.publish_json_to(window, state);
         true
     }
 
-    /// Publishes `state` unless it is what `last` holds. Whether mods have it:
-    /// a provider not started yet gets it when it does.
-    fn offer(&self, last: &mut Option<Value>, mut state: Value) -> bool {
+    /// Publishes `state` to `window` unless it is what `last` holds. Whether
+    /// mods have it: a provider not started yet gets it when it does.
+    fn offer(&self, window: u64, last: &mut Option<Value>, mut state: Value) -> bool {
         budget::fit(&mut state);
         if last.as_ref() == Some(&state) {
             return true;
         }
-        let taken = self.publish(&state);
+        let taken = self.publish(window, &state);
         if taken {
             *last = Some(state);
         }
@@ -109,9 +114,7 @@ impl Native for Feed {
             *handle = Some(host.clone());
         }
         // What was read before this provider started never reached it.
-        if let Some(wake) = &self.wake {
-            let _ = wake.try_send(());
-        }
+        self.lines.wake();
         Ok(())
     }
 
@@ -123,8 +126,8 @@ impl Native for Feed {
 /// The `sheprd` provider: `app.sheprd`, and what mods send it.
 #[derive(Clone)]
 struct Bridge {
-    actions: Sender<Action>,
     feed: Feed,
+    lines: Lines,
 }
 
 impl Native for Bridge {
@@ -134,9 +137,9 @@ impl Native for Bridge {
 
     fn tick(&mut self, _: &Handle) {}
 
-    fn receive(&mut self, _: &Handle, _: &str, message: Data) {
+    fn receive(&mut self, host: &Handle, _: &str, message: Data) {
         if let Some(action) = action(&message) {
-            let _ = self.actions.try_send(action);
+            self.lines.act(host.origin().window(), action);
         }
     }
 }
@@ -145,7 +148,7 @@ impl Native for Bridge {
 #[derive(Clone)]
 struct Feeds {
     agents: Feed,
-    details_scope: details::Scope,
+    details_scopes: details::Scopes,
     device_load: Feed,
     load: Feed,
     main: Feed,
@@ -167,8 +170,8 @@ struct Published {
 }
 
 impl Feeds {
-    /// Whether every provider has `state`.
-    fn offer(&self, last: &mut Published, state: HostedState) -> bool {
+    /// Whether every provider has `state` for `window`.
+    fn offer(&self, window: u64, last: &mut Published, state: HostedState) -> bool {
         // `palette` is for the toolkit, not mods.
         let enabled =
             state.main["moonframe_tools"] == true && state.main["details_visible"] == true;
@@ -177,104 +180,52 @@ impl Feeds {
             .and_then(|rows| rows.iter().find(|row| row["focused"] == true))
             .and_then(|row| row["local_folder"].as_str())
             .filter(|path| enabled && std::path::Path::new(path).is_absolute());
-        if let Ok(mut current) = self.details_scope.lock() {
-            *current = scope.map(str::to_owned);
+        if let Ok(mut scopes) = self.details_scopes.lock() {
+            scopes.insert(window, scope.map(str::to_owned));
         }
-        let agents = self.agents.offer(&mut last.agents, state.agents);
+        let agents = self.agents.offer(window, &mut last.agents, state.agents);
         let device_load = self
             .device_load
-            .offer(&mut last.device_load, state.device_load);
-        let load = self.load.offer(&mut last.load, state.load);
-        let main = self.main.offer(&mut last.main, state.main);
-        let new_worktree = self
-            .new_worktree
-            .offer(&mut last.new_worktree, state.new_worktree);
-        let offered_layouts = self
-            .offered_layouts
-            .offer(&mut last.offered_layouts, state.offered_layouts);
-        let theme = self.theme.offer(&mut last.theme, state.theme);
+            .offer(window, &mut last.device_load, state.device_load);
+        let load = self.load.offer(window, &mut last.load, state.load);
+        let main = self.main.offer(window, &mut last.main, state.main);
+        let new_worktree =
+            self.new_worktree
+                .offer(window, &mut last.new_worktree, state.new_worktree);
+        let offered_layouts =
+            self.offered_layouts
+                .offer(window, &mut last.offered_layouts, state.offered_layouts);
+        let theme = self.theme.offer(window, &mut last.theme, state.theme);
         agents && device_load && load && main && new_worktree && offered_layouts && theme
     }
 }
 
-/// What is read before the event loop, and the host the first region makes.
-struct Shared {
-    actions: Receiver<Action>,
-    feeds: Feeds,
-    host: Option<Host>,
-    /// True once the shell mounted a dedicated `region "host"` anchor so
-    /// sizes, overlays, and state publishing stay alive even when a
-    /// full-canvas layout zooms away `region "body"`.
-    host_region: bool,
-    /// Ensures `take_actions` and `publish_state` are spawned once per window.
-    services_started: bool,
-    /// Whether the layout draws the new worktree dialog's form, read before
-    /// the event loop; see `new_worktree::layout_draws`.
-    new_worktree: bool,
-    startup: Option<Startup>,
-    /// Told the window changed, or a provider started.
-    wake: Sender<()>,
-    woken: Receiver<()>,
-}
-
-/// Whether this launch opens the Luau window: a plain launch while `chosen`
-/// says the user keeps it, or Moonframe's own `--check` of the layout.
-/// Anything else (a `sheprd` command for the running app, `--classic`,
-/// `--socket`, `--session`) is the app's, as without the feature.
-pub(crate) fn wanted(args: &[std::ffi::OsString], chosen: impl FnOnce() -> bool) -> bool {
-    match args {
-        [] => chosen(),
-        // A second app beside the running one opens the same window.
-        [only] if only == crate::instance::NEW_INSTANCE => chosen(),
-        args => is_check(args),
+/// The daemon the Luau window shows when a launch with `args` opens it: every
+/// launch of the app itself, and Moonframe's own `--check` of the layout.
+/// `None` for a command, a link, a fixture, or a usage error, which are the
+/// app's to answer.
+pub(crate) fn opens(args: &[std::ffi::OsString]) -> Option<ConnectTarget> {
+    if is_check(args) {
+        return Some(ConnectTarget::Local);
     }
-}
-
-/// Whether this plain launch opens the Luau window: the `moonframe_window`
-/// setting under `[features]`, or the other window while ⌥ Option is held
-/// as the app starts, to try one without changing the setting. The setting
-/// is read as the first frame's settings are, writing nothing.
-pub(crate) fn chosen() -> bool {
-    // Development, benchmarks and recordings can select it for a single launch.
-    if std::env::var_os("SHEPRD_MOONFRAME").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        return true;
+    // Moonframe reads its arguments as text and cannot take any other.
+    if args.iter().any(|arg| arg.to_str().is_none()) {
+        return None;
     }
-    // A launch from Finder or a desktop launcher may lack the login shell's
-    // `XDG_CONFIG_HOME`; without adopting it first, this would read another
-    // folder's settings and miss the user's window preference. Both startups
-    // adopt it again, which then finds it already set.
-    crate::login_env::adopt_config_home();
-    choose(
-        crate::config::Config::keeps_moonframe_window(),
-        crate::demo::active(),
-        other_window_held(),
-    )
-}
-
-/// The window a launch opens: the one the setting keeps, or the other. The
-/// demo's is the classic one, which alone has its strip with Reset and Exit.
-fn choose(kept: bool, demo: bool, other: bool) -> bool {
-    (kept && !demo) != other
-}
-
-/// Whether ⌥ Option is down as the app starts, read from the keyboard's
-/// state, so a launch from Finder, the Dock or `open` can ask for it.
-#[cfg(target_os = "macos")]
-fn other_window_held() -> bool {
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
-    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option)
-}
-
-/// Elsewhere a launch has no key to read; `--classic` and the setting choose.
-#[cfg(not(target_os = "macos"))]
-fn other_window_held() -> bool {
-    false
+    let own = args.iter().filter(|arg| *arg != switch::NO_USER).cloned();
+    match LaunchOptions::parse(own) {
+        Ok(LaunchOptions {
+            mode: LaunchMode::Normal,
+            target,
+        }) => Some(target),
+        _ => None,
+    }
 }
 
 /// Runs the app in the Luau window until it quits, or Moonframe's `--check`
 /// of the layout when `args` ask for it. The app's private entry points
 /// (`app::run_helpers`) have already had their turn.
-pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
+pub(crate) fn run(args: &[std::ffi::OsString], target: ConnectTarget) -> ExitCode {
     // Read before the event loop, as the app's own startup does. A check opens
     // no window, so it reads no store and takes neither the control socket nor
     // the saved tabs from the app that starts beside it.
@@ -282,7 +233,7 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
         None
     } else {
         match crate::embed::prepare() {
-            Ok(startup) => Some(startup),
+            Ok(startup) => Some(startup.without_copies(switch::left_out(args))),
             Err(error) => {
                 tracing::error!(%error, "Cannot acquire saved-tab ownership");
                 // i18n: data
@@ -293,26 +244,24 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
     };
     // Before Moonframe reads where its window was.
     if let Some(startup) = &startup {
-        switch::carry_window(startup);
+        switch::carry_window(startup, args);
     }
-    let (actions, received) = bounded(ACTION_QUEUE);
-    // One is enough: a wake only says to look.
-    let (wake, woken) = bounded(1);
+    let lines = Lines::default();
     let details = details::Details::default();
     let layouts = layouts::Layouts::default();
     let feeds = Feeds {
-        agents: Feed::new(wake.clone()),
-        details_scope: details.scope.clone(),
-        device_load: Feed::new(wake.clone()),
-        load: Feed::new(wake.clone()),
-        main: Feed::new(wake.clone()),
-        new_worktree: Feed::new(wake.clone()),
-        offered_layouts: Feed::new(wake.clone()),
-        theme: Feed::new(wake.clone()),
+        agents: Feed::new(lines.clone()),
+        details_scopes: details.scopes.clone(),
+        device_load: Feed::new(lines.clone()),
+        load: Feed::new(lines.clone()),
+        main: Feed::new(lines.clone()),
+        new_worktree: Feed::new(lines.clone()),
+        offered_layouts: Feed::new(lines.clone()),
+        theme: Feed::new(lines.clone()),
     };
     let bridge = Bridge {
-        actions,
         feed: feeds.main.clone(),
+        lines: lines.clone(),
     };
     let (agents, device_load, load, new_worktree, offered_layouts, theme) = (
         feeds.agents.clone(),
@@ -322,17 +271,7 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
         feeds.offered_layouts.clone(),
         feeds.theme.clone(),
     );
-    let shared = Rc::new(RefCell::new(Shared {
-        actions: received,
-        feeds,
-        host: None,
-        host_region: false,
-        services_started: false,
-        new_worktree: new_worktree::layout_draws(),
-        startup,
-        wake,
-        woken,
-    }));
+    let windows = Windows::new(feeds, lines, startup, target);
     // Sheprd's identity: its name in the menu bar and its release version. The
     // id is what Moonframe gives its windows, the Wayland app ID and X11
     // WM_CLASS that Sheprd's desktop entry matches; the bundle and the
@@ -341,6 +280,12 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
         .title(crate::constants::WINDOW_TITLE)
         .app_id(crate::constants::LINUX_APP_ID)
         .version(crate::constants::APP_VERSION)
+        // Sheprd's own options, which `opens` has read already.
+        .option("classic", OptionTakes::Flag)
+        .option("dev-session", OptionTakes::Flag)
+        .option("layout-recovery", OptionTakes::Flag)
+        .option("session", OptionTakes::Value)
+        .option("socket", OptionTakes::Value)
         // The sparkles: ask an agent to change the layout or add something.
         // Over the compiled-in layout it writes to `~/.config/sheprd`, the
         // user's copies, never the release's own files.
@@ -355,9 +300,9 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
     let moonframe = moonframe
         .project_dir(env!("CARGO_MANIFEST_DIR"))
         .embedded_app::<Layout>();
-    let worktree_host = shared.clone();
-    let code = moonframe
-        .icon(crate::app_icon::PNG)
+    let worktree_windows = windows.clone();
+    moonframe
+        .icon(crate::app_icon::png())
         .assets(crate::embed::assets())
         // Sheprd's own menu bar, as its window has it, with Moonframe's
         // Developer menu.
@@ -375,17 +320,12 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
         .native("sheprd_offered_layouts", move || offered_layouts.clone())
         .native("sheprd_theme", move || theme.clone())
         .view("worktree_window", move |init, _, _| {
-            new_worktree::Lifecycle::new(init, worktree_host.borrow().host.clone())
+            new_worktree::Lifecycle::new(init, worktree_windows.host_of(init.window()))
         })
         .view("sheprd", move |init: &ViewInit, window, cx| {
-            SheprdRegion::new(init, &shared, window, cx)
+            SheprdRegion::new(init, &windows, window, cx)
         })
-        .run();
-    if is_check(args) && code != ExitCode::SUCCESS {
-        // i18n: data
-        eprintln!("`sheprd --classic` opens the classic window, which reads none of these files.");
-    }
-    code
+        .run()
 }
 
 /// The key context of every Sheprd region, which Moonframe knows: its Escape
@@ -405,11 +345,12 @@ struct SheprdRegion {
 impl SheprdRegion {
     fn new(
         init: &ViewInit,
-        shared: &Rc<RefCell<Shared>>,
+        windows: &Windows,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let host = host(shared, window, cx);
+        let number = init.window();
+        let host = windows.host(number, window, cx);
         let name = init.props().get("region").and_then(Data::as_str);
         let is_host_anchor = name == Some("host");
         let region = match name {
@@ -441,25 +382,7 @@ impl SheprdRegion {
         };
         let is_main = !is_host_anchor && region.is_none();
         if is_host_anchor {
-            shared.borrow_mut().host_region = true;
-        }
-        // Start state publishing and action handling once per window, regardless
-        // of which region mounts first (e.g. launching directly into a
-        // full-canvas layout where `region "body"` is zoomed away).
-        let should_start_services = {
-            let mut s = shared.borrow_mut();
-            if s.services_started {
-                false
-            } else {
-                s.services_started = true;
-                true
-            }
-        };
-        if should_start_services {
-            let s = shared.borrow();
-            take_actions(host.clone(), s.actions.clone(), window, cx);
-            publish_state(host.clone(), s.feeds.clone(), s.woken.clone(), window, cx);
-            let _ = s.wake.try_send(());
+            windows.anchor(number);
         }
         let view = if is_host_anchor {
             None
@@ -475,7 +398,7 @@ impl SheprdRegion {
         }
         // Attach shell size reporting and the window-wide overlay on `region "host"`,
         // or fall back to `region "body"` / `"main"` for custom layouts without it.
-        let owns_shell_hooks = is_host_anchor || (is_main && !shared.borrow().host_region);
+        let owns_shell_hooks = is_host_anchor || (is_main && !windows.anchored(number));
         let sizes = owns_shell_hooks.then(|| {
             let messenger = init.messenger();
             let mut last = None;
@@ -504,9 +427,11 @@ impl SheprdRegion {
                 }
             };
             report(host.sizes(window, cx));
-            let wake = shared.borrow().wake.clone();
+            let wake = windows.wake(number);
             host.observe_sizes(window, cx, move |_, sizes, _| {
-                let _ = wake.try_send(());
+                if let Some(wake) = &wake {
+                    let _ = wake.try_send(());
+                }
                 report(sizes);
             })
         });
@@ -576,103 +501,30 @@ fn reclaim_focus<V: 'static>(host: &Host, window: &mut Window, cx: &mut Context<
     });
 }
 
-/// Does what mods ask as it arrives: a click must not wait for a tick.
-fn take_actions(
-    host: Host,
-    actions: Receiver<Action>,
-    window: &mut Window,
-    cx: &mut Context<SheprdRegion>,
-) {
-    cx.spawn_in(window, async move |_, cx| {
-        while let Ok(action) = actions.recv().await {
-            if cx
-                .update(|window, cx| host.act(action, window, cx))
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
-    .detach();
-}
-
-/// Offers mods the window's state as soon as it changes. The window notifies
-/// for every terminal frame, so its [`Stamp`] says first whether anything mods
-/// show changed, and only then is state built. [`REFRESH`] covers the rest,
-/// and keeps its time however busy the window is.
-fn publish_state(
-    host: Host,
-    feeds: Feeds,
-    woken: Receiver<()>,
-    window: &mut Window,
-    cx: &mut Context<SheprdRegion>,
-) {
-    cx.spawn_in(window, async move |_, cx| {
-        let mut follow = theme::Follow::default();
-        let mut last = Published::default();
-        let mut stamp: Option<(Stamp, u64)> = None;
-        let mut refresh = Instant::now() + REFRESH;
-        loop {
-            let wait = refresh.saturating_duration_since(Instant::now());
-            let timer = cx.background_executor().timer(wait);
-            let woke = or(async { Some(woken.recv().await) }, async {
-                timer.await;
-                None
-            })
-            .await;
-            // The region went: nothing wakes this any more.
-            if matches!(woke, Some(Err(_))) {
-                break;
-            }
-            let due = Instant::now() >= refresh;
-            if due {
-                refresh = Instant::now() + REFRESH;
-            }
-            let alive = cx.update(|_, cx| {
-                let now = (
-                    host.stamp(cx),
-                    cx.try_global::<crate::sidebar::hosted::project_groups::Groups>()
-                        .map_or(0, |groups| groups.revision()),
-                );
-                if due || stamp.as_ref() != Some(&now) {
-                    let state = host.state(cx);
-                    follow.apply(&state.palette, cx);
-                    let delivered = feeds.offer(&mut last, state);
-                    stamp = delivered.then_some(now);
-                }
-            });
-            if alive.is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
-}
-
-fn host(shared: &RefCell<Shared>, window: &mut Window, cx: &mut App) -> Host {
-    let shared = &mut *shared.borrow_mut();
-    let startup = &mut shared.startup;
-    shared
-        .host
-        .get_or_insert_with(|| {
-            // Before the host installs: from then on Sheprd's own changes to
-            // its menus (a layout picked, the language) rebuild Moonframe's bar.
-            crate::embed::keep_menus(moonframe::refresh_menus, cx);
-            cx.bind_keys(terminal_keys());
-            let host = Host::new(startup.take(), window, cx);
-            host.draw_new_worktree(shared.new_worktree, cx);
-            host
-        })
-        .clone()
-}
-
 /// Moonframe draws its windows inside the toolkit's `Root`, which binds Tab
 /// and Shift-Tab to move between controls. Over Sheprd's regions they reach
 /// the terminal instead, as in Sheprd's own window: its shell completes on
 /// them. Sheprd's own fields still see them as keys. So does Ctrl-N, which
 /// Moonframe binds to its New Window off macOS and shells and editors use.
-fn terminal_keys() -> [KeyBinding; 3] {
-    ["tab", "shift-tab", "ctrl-n"].map(|key| KeyBinding::new(key, NoAction, Some(TERMINAL_CONTEXT)))
+///
+/// Moonframe's New Window would open one on its first layout; with the
+/// keyboard in the layout, its key runs Sheprd's instead.
+fn window_keys() -> [KeyBinding; 4] {
+    let terminal = |key| KeyBinding::new(key, NoAction, Some(TERMINAL_CONTEXT));
+    let new_window = crate::RunCommand {
+        command: crate::controls::Command::NewWindow,
+    };
+    let new_window_key = if cfg!(target_os = "macos") {
+        "cmd-n"
+    } else {
+        "ctrl-n"
+    };
+    [
+        terminal("tab"),
+        terminal("shift-tab"),
+        KeyBinding::new(new_window_key, new_window, Some("MoonframeApp")),
+        terminal("ctrl-n"),
+    ]
 }
 
 impl HostView for SheprdRegion {}

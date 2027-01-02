@@ -285,17 +285,7 @@ local function sync_layout_id(state, msg): string
 		state.window_layout = msg.layout_id
 		state.layout_chosen = true
 	end
-	if msg.created_seq then
-		state.acked_created_seq = msg.created_seq
-	end
 	return state.window_layout or "settled_stream"
-end
-
-local function slugify(name: string): string
-	local cleaned = string.gsub(string.lower(name), "[^a-z0-9]+", "-")
-	cleaned = string.gsub(cleaned, "^%-+", "")
-	cleaned = string.gsub(cleaned, "%-+$", "")
-	return if cleaned == "" then "custom-layout" else string.sub(cleaned, 1, 40)
 end
 
 -- The built-in layouts `window_layouts` in the config offers, and the user's own.
@@ -341,12 +331,6 @@ local function enabled_list(state, app)
 end
 
 local function effective_layout_id(state, app): string
-	local custom_data = app and app.sheprd_layouts
-	if custom_data and (custom_data.created_seq or 0) > (state.acked_created_seq or 0) and custom_data.last_created then
-		for _, item in ipairs(all_layouts(app)) do
-			if item.id == custom_data.last_created then return item.id end
-		end
-	end
 	for _, item in ipairs(all_layouts(app)) do
 		if item.id == state.window_layout then return item.id end
 	end
@@ -508,7 +492,6 @@ return mod {
 		-- Sheprd reports its sizes as they change, not again when a plugin
 		-- that comes or goes starts this over, so they are carried along.
 		return {
-			acked_created_seq = 0,
 			activity_bar = previous and previous.activity_bar or 48,
 			agents = previous and previous.agents,
 			agents_even = previous and previous.agents_even or false,
@@ -723,7 +706,6 @@ return mod {
 				state.draft_error = "Please enter a name for your layout"
 				return
 			end
-			local slug = slugify(trimmed)
 			local lid = state.window_layout or "settled_stream"
 			local create_payload: any = {
 				name = trimmed,
@@ -733,11 +715,9 @@ return mod {
 				show_status_bar = state.draft_status_bar ~= false,
 				scaffold_mod = state.draft_scaffold_mod == true,
 			}
-			local needed = {}
 			if state.draft_use_tree then
 				local tree = (state.trees and state.trees[lid]) or state.draft_tree or default_tree_for(lid, nil)
 				create_payload.tree = tree
-				collect_leaves(tree, needed)
 			else
 				local left_width = if state.draft_left == "three_pane" then 520
 					elseif state.draft_left == "project_dock" or state.draft_left == "host_dock" or state.draft_left == "war_room" or state.draft_left == "host_matrix" then 464
@@ -750,10 +730,7 @@ return mod {
 				create_payload.right_width = 300
 				create_payload.bottom_mod = state.draft_bottom or "none"
 				create_payload.bottom_height = 180
-				needed = { state.draft_left, state.draft_top, state.draft_right, state.draft_bottom }
 			end
-			state.window_layout = `custom:{slug}`
-			state.enabled_layouts[`custom:{slug}`] = true
 			state.draft_name = ""
 			state.draft_desc = ""
 			state.draft_error = nil
@@ -762,13 +739,15 @@ return mod {
 			state.draft_tree = nil
 			state.layout_create = false
 			state.layout_menu = false
-			local fx = { { to = LAYOUTS_PROVIDER, msg = { create = create_payload } } }
-			for _, e in ipairs(active_mods_for(`custom:{slug}`, needed)) do table.insert(fx, e) end
-			return state, fx
+			return state, { { to = LAYOUTS_PROVIDER, msg = { create = create_payload } } }
+		elseif msg.layout_created then
+			-- The provider answers only the window that asked, so a layout
+			-- another window makes is listed here but never shown.
+			state.enabled_layouts[msg.layout_created] = true
+			return activate_layout(state, msg.layout_created)
 		elseif msg.delete_custom_layout then
 			local slug = msg.delete_custom_layout
 			local id = msg.id or `custom:{slug}`
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
 			state.enabled_layouts[id] = nil
 			if state.trees then state.trees[id] = nil end
 			local fx = { { to = LAYOUTS_PROVIDER, msg = { delete = slug } } }
@@ -778,7 +757,6 @@ return mod {
 			end
 			return state, fx
 		elseif msg.set_window_layout then
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
 			state.layout_menu = false
 			state.layout_customize = false
 			state.layout_create = false
@@ -792,7 +770,6 @@ return mod {
 			return activate_layout(state, list[(idx % #list) + 1].id)
 		elseif msg.toggle_enabled_layout then
 			local id = msg.toggle_enabled_layout
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
 			local currently_on = if state.enabled_layouts[id] ~= nil then state.enabled_layouts[id] == true else string.sub(id, 1, 7) == "custom:"
 			local app = known(state)
 			local count = 0
@@ -805,10 +782,8 @@ return mod {
 				return activate_layout(state, enabled_list(state, app)[1].id)
 			end
 		elseif msg.preset_layouts == "all" then
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
 			state.enabled_layouts = default_enabled()
 		elseif msg.preset_layouts == "top3" then
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
 			state.enabled_layouts = { classic = true, three_pane = true, settled_stream = true }
 			if not state.enabled_layouts[state.window_layout] then
 				return activate_layout(state, "settled_stream")
@@ -1006,7 +981,6 @@ return mod {
 			-- Respect host sidebar collapse (`sidebar_visible == false`), activity
 			-- sections (`sheprd.section`), and compact/nested `region "sidebar"`.
 			local root = current_root
-			local created_seq = (app and app.sheprd_layouts and app.sheprd_layouts.created_seq) or 0
 			local host_sidebar_region = state.sidebar_region == true
 				and not sheprd.section
 				and not overview
@@ -1118,7 +1092,7 @@ return mod {
 					min_height = 120,
 					carry_on = if can_rearrange and rearrange_held then "alt" else false,
 					carry_end = { action = "carry_end" },
-					accept = { action = "pane_drop", layout_id = layout_id, created_seq = created_seq, root = root },
+					accept = { action = "pane_drop", layout_id = layout_id, root = root },
 					scope = TREE_SCOPE,
 					movable = can_rearrange and rearrange_held,
 					drop_target = state.drop and state.drop.target,
