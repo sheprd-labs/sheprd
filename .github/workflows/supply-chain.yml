@@ -3,11 +3,11 @@ name: Supply chain
 on:
   push:
     branches: [main]
-    paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', '.github/workflows/supply-chain.yml']
+    paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', 'scripts/release/about.toml', 'scripts/release/generate-notices.py', '.github/workflows/supply-chain.yml']
   pull_request:
     # ready_for_review starts the run a draft skipped.
     types: [opened, synchronize, reopened, unlabeled, ready_for_review]
-    paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', 'scripts/check-new-advisories.py', 'scripts/install-cargo-deny.sh', '.github/workflows/supply-chain.yml']
+    paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', 'scripts/check-new-advisories.py', 'scripts/install-cargo-deny.sh', 'scripts/release/about.toml', 'scripts/release/generate-notices.py', '.github/workflows/supply-chain.yml']
   # Advisories are filed against dependencies that are not changing, so this
   # has to run on a clock to be useful at all.
   schedule:
@@ -111,3 +111,37 @@ jobs:
         run: |
           cargo_deny=$(bash scripts/install-cargo-deny.sh "$RUNNER_TEMP/cargo-deny")
           python3 scripts/check-new-advisories.py 'HEAD^1' --cargo-deny "$cargo_deny"
+
+  # Releases accept licenses from scripts/release/about.toml, which is stricter
+  # than deny.toml: MPL-2.0 is allowed per package and version. Generate the
+  # notices here as the release does, or a dependency passes cargo-deny and
+  # then stops every release from main.
+  release-notices:
+    if: >-
+      github.event.pull_request.draft != true &&
+      (github.repository == 'sheprd-labs/sheprd' || github.repository == 'penso/herdr-gpui') &&
+      github.actor == 'penso' && github.triggering_actor == 'penso' &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.user.login == 'penso' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+         github.event_name == 'schedule') && github.ref == 'refs/heads/main'))
+    name: Release license notices
+    needs: zizmor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Keep in step with the release workflow's metadata job.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-about@0.9.2
+          fallback: none
+      - name: Generate the third-party notices a release ships
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/release/generate-notices.py "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt"
