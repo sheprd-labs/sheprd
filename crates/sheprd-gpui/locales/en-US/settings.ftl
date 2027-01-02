@@ -266,7 +266,7 @@ settings-general-auto-move-asks = Sheprd asks the first time
 # $id is a device's ID, for one the settings still name.
 settings-general-auto-move-gone = { $id } (no longer saved)
 settings-general-browser-skill = Teach local agents to use browser tabs
-settings-general-browser-skill-description = Installed in ~/.claude and ~/.agents, kept up to date.
+settings-general-browser-skill-description = Installed for the agents on this computer and your SSH hosts, kept up to date.
 settings-general-launch-at-login = Launch at login
 settings-general-launch-at-login-description = Open Sheprd when you sign in.
 settings-general-keep-running = Keep Sheprd running

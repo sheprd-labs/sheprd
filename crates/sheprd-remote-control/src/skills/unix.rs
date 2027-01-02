@@ -368,16 +368,18 @@ fn inventory(
                     SkillEntry {
                         digest: Some(digest),
                         paths,
+                        managed: false,
                     },
                 );
             }
             Err(err) if err.is_capacity() || matches!(err, Error::Cancelled) => return Err(err),
-            Err(_) => {
+            Err(err) => {
                 items.insert(
                     name,
                     SkillEntry {
                         digest: None,
                         paths: Vec::new(),
+                        managed: matches!(err, Error::ManagedSkill),
                     },
                 );
             }

@@ -77,6 +77,8 @@ pub(crate) enum Item {
     Core,
     /// `sheprd-acp`, which chats on the host run.
     Chats,
+    /// Sheprd's agent skills.
+    Skills,
     Agent(Agent),
     /// By index into [`Wanted::repos`].
     Repo(usize),
@@ -117,7 +119,7 @@ pub(crate) enum Cell {
 }
 
 /// Every item `wanted` names, and where it stands on the host `survey`
-/// describes, in the window's order: herdr-core, chats, agents, repos.
+/// describes, in the window's order: herdr-core, chats, skills, agents, repos.
 pub(crate) fn plan(wanted: &Wanted, survey: &Survey) -> Vec<(Item, Cell)> {
     let mut cells = Vec::new();
     let suite = crate::host_build::Platform::parse(&survey.system)
@@ -147,6 +149,9 @@ pub(crate) fn plan(wanted: &Wanted, survey: &Survey) -> Vec<(Item, Cell)> {
                 Cell::Install(Method::Bundled)
             },
         ));
+    }
+    if survey.missing_skills {
+        cells.push((Item::Skills, Cell::Install(Method::Bundled)));
     }
     for agent in &wanted.agents {
         let cell = if survey.agents.contains(agent) {

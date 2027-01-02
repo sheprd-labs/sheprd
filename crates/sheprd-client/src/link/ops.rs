@@ -452,6 +452,10 @@ pub struct SkillEntry {
     /// Relative file paths; populated for local scans only.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Written by Sheprd itself, which installs and updates it apart from
+    /// the catalog's copies.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 /// One computer's skill catalog and optional renderer prerequisites.

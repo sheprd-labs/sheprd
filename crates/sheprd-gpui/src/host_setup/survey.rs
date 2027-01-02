@@ -35,6 +35,9 @@ pub(crate) struct Survey {
     pub(crate) system: String,
     pub(crate) tools: recipe::Tools,
     pub(crate) missing_suite: bool,
+    /// Whether an agent directory lacks one of Sheprd's skills, when they
+    /// may go on hosts at all ([`crate::agent_skill::AgentSkill::on_hosts`]).
+    pub(crate) missing_skills: bool,
     pub(crate) core: bool,
     pub(crate) chats: bool,
     pub(crate) agents: Vec<Agent>,
@@ -68,6 +71,7 @@ done
     script.push_str(&crate::host_setup::suite::discovery());
     // i18n: data
     script.push_str("if ! has_sheprd; then printf 'missing-suite\\n'; fi\n");
+    script.push_str(&crate::agent_skill::host::survey_script());
     script
 }
 
@@ -109,6 +113,7 @@ pub(crate) fn parse(report: &str) -> Survey {
             ["tool", "curl"] => survey.tools.curl = true,
             ["tool", "git"] => survey.tools.git = true,
             ["missing-suite"] => survey.missing_suite = true,
+            ["missing-skills"] => survey.missing_skills = true,
             ["core"] => survey.core = true,
             ["chats"] => survey.chats = true,
             ["agent", key] => push_agent(&mut survey.agents, key),

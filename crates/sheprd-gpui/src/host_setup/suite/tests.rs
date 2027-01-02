@@ -43,7 +43,7 @@ fn blocked_or_failed_core_does_not_skip_chats() {
             &tx,
             |item, _| match item {
                 Item::Core => Err(Failed::Unsupported),
-                Item::Chats => Ok(()),
+                Item::Chats | Item::Skills => Ok(()),
                 _ => panic!("unexpected tool"),
             },
         );
@@ -57,6 +57,26 @@ fn blocked_or_failed_core_does_not_skip_chats() {
             _ => panic!("unexpected tool failures"),
         }
     }
+}
+
+#[test]
+fn a_host_lacking_only_the_skills_gets_them() {
+    use crate::host_setup::{
+        plan::Item,
+        suite::{Status, install_tools},
+        survey,
+    };
+    let survey = survey::parse("system\tLinux x86_64\ncore\nchats\nmissing-skills\n");
+    let (tx, rx) = async_channel::bounded(1);
+    let mut applied = Vec::new();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let result = install_tools(&survey, &never, &tx, |item, _| {
+        applied.push(item);
+        Ok(())
+    });
+    assert!(result.is_ok());
+    assert_eq!(applied, [Item::Skills]);
+    assert_eq!(rx.try_recv(), Ok(Status::Skills));
 }
 
 #[cfg(unix)]

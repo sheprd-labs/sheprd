@@ -1,10 +1,10 @@
 //! The agent skill that tells agents about browser tabs and page notes.
-//! Agents only use what they know about, so the app offers once to install
-//! it where Claude Code and other agents look for skills, and, once the user
-//! agrees, keeps it current on every start: the skill names this app's
-//! executable, which moves when the app does. Only files the app wrote,
-//! recognized by their marker, are ever rewritten or removed. `[agent_skill]
-//! install` in the settings limits all of this, whatever the saved answer.
+//! Agents only use what they know about, so the app installs it where Claude
+//! Code and other agents look for skills, unless the user removed it, and
+//! keeps it current on every start: the skill names this app's executable,
+//! which moves when the app does. Only files the app wrote, recognized by
+//! their marker, are ever rewritten or removed. `[agent_skill] install` in
+//! the settings limits all of this, whatever the saved answer.
 // i18n: migrated
 use crate::{config::SkillInstall, state_file};
 use gpui::{App, Global};
@@ -40,9 +40,38 @@ const REVIEW_SERVICES_FILES: [(&str, &str); 3] = [
 /// Marks a skill file this app manages.
 const MARKER: &str = "<!-- herdr-gpui-managed-skill v1";
 const NAME: &str = "herdr-gpui-browser";
+/// Every skill this app installs, by its folder's name.
+pub(crate) const NAMES: [&str; 4] = [NAME, AUTOMATIONS_NAME, MODS_NAME, REVIEW_SERVICES_NAME];
 /// Agent configuration directories under the home directory, whose
-/// `skills/` subdirectory agents read.
-const ROOTS: [&str; 2] = [".claude", ".agents"];
+/// `skills/` subdirectory agents read: Claude Code's, the one most others
+/// share, and Antigravity's.
+const ROOTS: [&str; 3] = [CLAUDE, SHARED, ANTIGRAVITY];
+const CLAUDE: &str = ".claude";
+const SHARED: &str = ".agents";
+const ANTIGRAVITY: &str = ".gemini/config";
+/// Directories that show Antigravity runs here. `~/.gemini` alone may only
+/// be Gemini CLI's, which reads the shared one.
+const ANTIGRAVITY_SIGNS: [&str; 3] = [
+    ".gemini/config",
+    ".gemini/antigravity",
+    ".gemini/antigravity-cli",
+];
+
+/// Where skills go under `home`. The shared directory is always used, and
+/// made when missing, so an agent installed later finds them too.
+fn roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![home.join(SHARED)];
+    if home.join(CLAUDE).is_dir() {
+        roots.push(home.join(CLAUDE));
+    }
+    if ANTIGRAVITY_SIGNS
+        .iter()
+        .any(|sign| home.join(sign).is_dir())
+    {
+        roots.push(home.join(ANTIGRAVITY));
+    }
+    roots
+}
 
 /// A path as one shell word.
 fn shell_word(path: &str) -> String {
@@ -115,8 +144,15 @@ pub(crate) fn automations_text(executable: Option<&Path>) -> String {
             None,
         )
     });
+    automations_naming(
+        executable.and_then(Path::to_str),
+        automate.as_deref().and_then(Path::to_str),
+    )
+}
+
+fn automations_naming(executable: Option<&str>, automate: Option<&str>) -> String {
     let mut text = AUTOMATIONS.to_owned();
-    if let Some(automate) = automate.as_deref().and_then(Path::to_str) {
+    if let Some(automate) = automate {
         text = substitute_command(
             &text,
             "sheprd-automate",
@@ -124,36 +160,30 @@ pub(crate) fn automations_text(executable: Option<&Path>) -> String {
             &shell_word(automate),
         );
     }
-    if executable.and_then(Path::to_str).is_some() {
-        text = substitute_command(&text, "sheprd", "herdr-gpui", &command(executable));
-    }
-    escape_description(text)
+    naming(&text, executable)
+}
+
+/// `text` naming `executable` in its commands, when there is one to name.
+fn naming(text: &str, executable: Option<&str>) -> String {
+    let Some(executable) = executable else {
+        return text.to_owned();
+    };
+    escape_description(substitute_command(
+        text,
+        "sheprd",
+        "herdr-gpui",
+        &shell_word(executable),
+    ))
 }
 
 /// The mods skill, naming this executable in its commands.
 pub(crate) fn mods_text(executable: Option<&Path>) -> String {
-    if executable.and_then(Path::to_str).is_none() {
-        return MODS.to_owned();
-    }
-    escape_description(substitute_command(
-        MODS,
-        "sheprd",
-        "herdr-gpui",
-        &command(executable),
-    ))
+    naming(MODS, executable.and_then(Path::to_str))
 }
 
 /// The review services skill, naming this executable in its commands.
 pub(crate) fn review_services_text(executable: Option<&Path>) -> String {
-    if executable.and_then(Path::to_str).is_none() {
-        return REVIEW_SERVICES.to_owned();
-    }
-    escape_description(substitute_command(
-        REVIEW_SERVICES,
-        "sheprd",
-        "herdr-gpui",
-        &command(executable),
-    ))
+    naming(REVIEW_SERVICES, executable.and_then(Path::to_str))
 }
 
 /// Files installed beside a skill's `SKILL.md`; only the review services
@@ -193,7 +223,7 @@ fn install_error(path: &Path) -> impl FnOnce(std::io::Error) -> crate::Error + '
     }
 }
 
-/// Writes `text` into each agent directory that exists under `home`, with
+/// Writes `text` into each agent directory used under `home`, with
 /// the automations, mods and review services skills beside it. A file the
 /// user wrote there under the same name is left alone. Returns where the
 /// skill now is. Blocking; run off the UI thread.
@@ -201,7 +231,7 @@ pub(crate) fn install(home: &Path, text: &str) -> crate::Result<Vec<PathBuf>> {
     let placed = place(home, NAME, text)?;
     if placed.is_empty() {
         return Err(crate::Error::SkillInstall {
-            path: home.join(ROOTS[0]),
+            path: home.join(SHARED),
             source: std::io::ErrorKind::NotFound.into(),
         });
     }
@@ -220,14 +250,25 @@ pub(crate) fn install(home: &Path, text: &str) -> crate::Result<Vec<PathBuf>> {
     Ok(placed)
 }
 
-/// Writes one skill, and the files beside it, into each agent directory that
-/// exists under `home`.
+/// Installs only the skill `name` under `home`, with this executable's text.
+/// Blocking; run off the UI thread.
+pub(crate) fn install_one(home: &Path, name: &str) -> crate::Result<()> {
+    let executable = executable();
+    let executable = executable.as_deref();
+    let text = match name {
+        NAME => text(executable),
+        AUTOMATIONS_NAME => automations_text(executable),
+        MODS_NAME => mods_text(executable),
+        _ => review_services_text(executable),
+    };
+    place(home, name, &text).map(drop)
+}
+
+/// Writes one skill, and the files beside it, into each agent directory used
+/// under `home`.
 fn place(home: &Path, name: &str, text: &str) -> crate::Result<Vec<PathBuf>> {
     let mut placed = Vec::new();
-    for root in ROOTS.map(|root| home.join(root)) {
-        if !root.is_dir() {
-            continue;
-        }
+    for root in roots(home) {
         let path = file(&root, name);
         match std::fs::read_to_string(&path) {
             Ok(current) if current == text => {}
@@ -288,7 +329,7 @@ fn remove_supporting(dir: &Path, files: &[(&str, &str)]) -> crate::Result<()> {
 pub(crate) fn remove(home: &Path) -> crate::Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
     for root in ROOTS.map(|root| home.join(root)) {
-        for name in [NAME, AUTOMATIONS_NAME, MODS_NAME, REVIEW_SERVICES_NAME] {
+        for name in NAMES {
             let path = file(&root, name);
             let Ok(current) = std::fs::read_to_string(&path) else {
                 continue;
@@ -308,7 +349,7 @@ pub(crate) fn remove(home: &Path) -> crate::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
-/// Whether any agent directory exists to install into.
+/// Whether an agent has run here, so the offer means something.
 fn agents_present(home: &Path) -> bool {
     ROOTS.iter().any(|root| home.join(root).is_dir())
 }
@@ -332,6 +373,8 @@ pub(crate) struct AgentSkill {
     choice: Option<Choice>,
     /// Asked at most once per run, by the first window ready to.
     ask: bool,
+    /// Never answered, so `install = "always"` installs without asking.
+    adopt: bool,
     /// What the settings allow; unknown until they load, so nothing is
     /// offered, refreshed, or sent to a host against a setting not yet read.
     install: Option<SkillInstall>,
@@ -369,6 +412,7 @@ impl AgentSkill {
         Self {
             choice,
             ask,
+            adopt: crate::RELEASE_BUILD && choice.is_none(),
             install: None,
             path,
             refresh,
@@ -381,6 +425,7 @@ impl AgentSkill {
         Self {
             choice: None,
             ask: true,
+            adopt: false,
             install: Some(SkillInstall::Ask),
             path: None,
             refresh: false,
@@ -414,6 +459,11 @@ impl AgentSkill {
     fn allow(cx: &mut App, install: SkillInstall) {
         let skill = cx.global_mut::<Self>();
         skill.install = Some(install);
+        if install == SkillInstall::Always && std::mem::take(&mut skill.adopt) {
+            Self::choose(Choice::Installed, cx);
+            refresh_installed(cx);
+            return;
+        }
         if install != SkillInstall::Off && std::mem::take(&mut skill.refresh) {
             refresh_installed(cx);
         }
@@ -427,8 +477,25 @@ impl AgentSkill {
     /// touch them.
     pub(crate) fn remote_choice(cx: &App) -> Option<Choice> {
         cx.try_global::<Self>()
-            .filter(|skill| skill.install == Some(SkillInstall::Ask))
+            .filter(|skill| {
+                matches!(
+                    skill.install,
+                    Some(SkillInstall::Always | SkillInstall::Ask)
+                )
+            })
             .and_then(|skill| skill.choice)
+    }
+
+    /// Whether setting up or repairing a host installs the skills there too:
+    /// not when the settings keep the app off hosts, or the user removed or
+    /// was not yet asked about them.
+    pub(crate) fn on_hosts(cx: &App) -> bool {
+        match Self::remote_choice(cx) {
+            Some(choice) => choice == Choice::Installed,
+            None => cx
+                .try_global::<Self>()
+                .is_some_and(|skill| skill.install == Some(SkillInstall::Always)),
+        }
     }
 
     /// Whether this window should ask now; claims the question so no other
@@ -436,9 +503,9 @@ impl AgentSkill {
     pub(crate) fn take_ask(cx: &mut App) -> bool {
         let ask = cx.try_global::<Self>().is_some_and(|skill| {
             skill.ask
-                && skill
-                    .install
-                    .is_some_and(|install| install != SkillInstall::Off)
+                && skill.install.is_some_and(|install| {
+                    matches!(install, SkillInstall::Ask | SkillInstall::Local)
+                })
         });
         if ask {
             cx.global_mut::<Self>().ask = false;
@@ -454,6 +521,7 @@ impl AgentSkill {
         let skill = cx.global_mut::<Self>();
         skill.choice = Some(choice);
         skill.ask = false;
+        skill.adopt = false;
         // An answer now outdates the start's refresh: installing writes the
         // skill itself, and a removed one must not come back.
         skill.refresh = false;
@@ -491,6 +559,8 @@ fn refresh_installed(cx: &mut App) {
         })
         .detach();
 }
+
+pub(crate) mod host;
 
 #[cfg(test)]
 mod tests;

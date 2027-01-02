@@ -4084,33 +4084,36 @@ the page's own. Opened elsewhere, the kit falls back to its own light and
 dark colors. `sheprd browser example` prints a complete page built on it.
 The kit inserts every text as text, never as HTML.
 
-Agents only use what they know about, so the app offers, once, to install a
-`herdr-gpui-browser` skill that teaches them these commands. It goes into
-`~/.claude/skills/` and `~/.agents/skills/`, for whichever of `~/.claude` and
-`~/.agents` exists, and names this app's executable. Claude Code reads
+Agents only use what they know about, so the app installs a
+`herdr-gpui-browser` skill that teaches them these commands, with
+`herdr-automations`, `herdr-mods` and `sheprd-review-services` beside it. They
+go into `~/.agents/skills/`, made when missing, into `~/.claude/skills/` when
+`~/.claude` exists, and into `~/.gemini/config/skills/` when Antigravity has
+run there, and name this app's executable. Claude Code reads
 `~/.claude/skills/`; Codex reads `~/.agents/skills/`; opencode reads both, as
-well as its own `~/.config/opencode/skills/`. After you agree, each
-start refreshes it off the UI thread, so it follows the app when it moves or
-updates. Only files carrying the app's managed-skill marker are rewritten or
+well as its own `~/.config/opencode/skills/`. Each start refreshes them off the
+UI thread, so they follow the app when it moves or updates. Only files carrying the app's managed-skill marker are rewritten or
 removed; a skill of the same name you wrote yourself is left alone.
 
-- The offer appears in the first window after it connects. **Not now**, or
-  closing it, is remembered in `$XDG_STATE_HOME/sheprd/app/agent-skill.json`
-  and it is not asked again.
+- Removing them is remembered in `$XDG_STATE_HOME/sheprd/app/agent-skill.json`,
+  as is an earlier **Not now**, and they are not installed on their own again.
 - Preferences > Agents installs or removes it at any time; so does the
   palette's **Install Browser Skill for Agents**.
-- Only release builds offer or refresh the skill. A development build never
+- Only release builds install or refresh the skills on their own. A development build never
   points your agents at itself unless you install from it explicitly.
-- Once you agree, the app also puts the shim and a copy of the skill naming
-  it on each saved SSH host it connects to, once per run, over the same
-  noninteractive SSH. The copy goes only into the host's existing `~/.claude`
-  or `~/.agents`. As here, a shim or skill file without the app's marker is
-  left alone. A host without a POSIX shell is skipped. Removing the skill
+- The app also puts the shim and the skills on each saved SSH host it
+  connects to, once per run, over the same noninteractive SSH, into the same
+  directories as here. The browser skill there names the shim, the others the
+  host's own Sheprd. A failed try runs again after a minute, three in all.
+  As here, a shim or skill file without the app's marker is left alone. Adding
+  a device with Sheprd, **Install Sheprd…** and **Set up all hosts** install
+  them too, and Settings > Skills lists them for every computer. Removing them
   takes the shim and those copies off each host again, the next time a
   window connects to it.
 - `[agent_skill] install` in `config-gpui.local.toml` wins over that saved
-  answer, so it can travel with your dotfiles. `"ask"`, the default, works as
-  above; `"local"` never touches saved SSH hosts; `"off"` never offers,
+  answer, so it can travel with your dotfiles. `"always"`, the default, works
+  as above; `"ask"` offers the skills once in the first window instead;
+  `"local"` also asks, and never touches saved SSH hosts; `"off"` never offers,
   refreshes, or removes the skill anywhere. Installing from Preferences or the
   palette still works, but the app then leaves that copy as it is.
 

@@ -2,7 +2,10 @@
 
 use crate::settings_window::{
     Section, SettingsWindow,
-    pages::skills::{Computer, Inventory, Page, Pair, Status, sync::Skill},
+    pages::skills::{
+        Computer, Inventory, Page, Pair, Status,
+        sync::{Skill, Source},
+    },
     tests::skill_fixture,
 };
 use gpui::{TestAppContext, VisualTestContext, px, size};
@@ -16,6 +19,7 @@ fn host(target: Option<&str>, names: &[String]) -> Computer {
                 Skill {
                     digest: Some("a".repeat(64)),
                     paths: vec!["SKILL.md".into()],
+                    managed: false,
                 },
             )
         })
@@ -29,6 +33,20 @@ fn host(target: Option<&str>, names: &[String]) -> Computer {
             missing: vec![],
             skills,
         })),
+    }
+}
+
+fn add_sheprd_skills(computer: &mut Computer) {
+    let inventory = computer.scan.as_mut().unwrap().as_mut().unwrap();
+    for name in crate::agent_skill::NAMES {
+        inventory.skills.insert(
+            name.into(),
+            Skill {
+                digest: None,
+                paths: vec![],
+                managed: true,
+            },
+        );
     }
 }
 
@@ -59,9 +77,14 @@ fn review_selects_only_missing_and_never_writes_local_or_offline_hosts() {
     assert!(change(0, "feature-00").is_none());
     let different = change(1, "feature-00").unwrap();
     assert!(!different.selected);
-    assert_eq!(different.before, Some("b".repeat(64)));
-    assert_eq!(different.digest, "a".repeat(64));
-    assert_eq!(different.target, "studio");
+    assert_eq!(
+        different.source,
+        Source::Copy {
+            digest: "a".repeat(64),
+            before: Some("b".repeat(64)),
+        }
+    );
+    assert_eq!(different.target.as_deref(), Some("studio"));
     assert!(change(1, "feature-01").is_none());
     assert!(change(1, "feature-02").is_none());
     assert!(change(1, "feature-99").unwrap().selected);
@@ -74,6 +97,47 @@ fn review_selects_only_missing_and_never_writes_local_or_offline_hosts() {
         })
         .is_none()
     );
+}
+
+#[test]
+fn sheprds_own_skills_are_listed_everywhere_and_install_where_missing() {
+    let name = "herdr-gpui-browser";
+    let pair = |host| Pair {
+        host,
+        name: name.into(),
+    };
+    let mut local = host(None, &[]);
+    add_sheprd_skills(&mut local);
+    let mut page = Page {
+        hosts: vec![local, host(Some("studio"), &[])],
+        names: crate::agent_skill::NAMES.map(String::from).into(),
+        ..Page::default()
+    };
+    page.summarize();
+    assert_eq!(page.host_issues, [0, crate::agent_skill::NAMES.len()]);
+    assert_eq!(page.status(0, name), Status::Ready);
+    assert_eq!(page.status(1, name), Status::Missing);
+    let change = page.change(&pair(1)).unwrap();
+    assert!(change.selected && change.source == Source::Sheprd);
+
+    // Gone from this computer, it is still listed and installs here too.
+    page.hosts[0] = host(None, &[]);
+    assert!(page.relevant(0, name));
+    let change = page.change(&pair(0)).unwrap();
+    assert!(change.target.is_none() && change.source == Source::Sheprd);
+
+    // One the person wrote on the host is theirs.
+    page.hosts[1] = host(Some("studio"), &[name.into()]);
+    assert_eq!(page.status(1, name), Status::Blocked);
+    assert!(page.change(&pair(1)).is_none());
+
+    // One they wrote here copies like any other skill.
+    page.hosts[0] = host(None, &[name.into()]);
+    page.hosts[1] = host(Some("studio"), &[]);
+    assert!(matches!(
+        page.change(&pair(1)).unwrap().source,
+        Source::Copy { .. }
+    ));
 }
 
 #[test]
@@ -232,7 +296,11 @@ fn a_slow_first_scan_does_not_block_later_hosts(cx: &mut TestAppContext) {
         for i in 0..4 {
             view.start_skill_job(i, cx);
         }
-        let scan = || host(None, &["docs".into()]).scan.unwrap();
+        let scan = || {
+            let mut computer = host(None, &["docs".into()]);
+            add_sheprd_skills(&mut computer);
+            computer.scan.unwrap()
+        };
         assert_eq!(view.skills.finish_scan(3, scan()), Some(4));
         assert!(view.skills.hosts[0].scan.is_none());
         assert!(view.skills.hosts[3].inventory().is_some());

@@ -1,14 +1,17 @@
 //! `[agent_skill]`: where the app may put its managed agent skill. It wins
 //! over the answer saved in `agent-skill.json`, so it can travel with
-//! dotfiles and a fresh machine does not ask again.
+//! dotfiles and a fresh machine acts the same.
 use serde::Deserialize;
 
 /// Where the managed skill may go on its own.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillInstall {
-    /// Offer it once; the answer covers this machine and saved SSH hosts.
+    /// Install it here and on saved SSH hosts without asking, unless the
+    /// user removed it.
     #[default]
+    Always,
+    /// Offer it once; the answer covers this machine and saved SSH hosts.
     Ask,
     /// As `ask`, but saved SSH hosts are never touched.
     Local,

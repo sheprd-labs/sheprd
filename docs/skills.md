@@ -41,8 +41,16 @@ noninteractive shell can have a different PATH from a terminal. Sheprd never
 runs skill scripts or installs dependencies. Start a new agent session if
 an existing one has cached its skills.
 
+Sheprd's own skills (herdr-gpui-browser, herdr-automations, herdr-mods and
+sheprd-review-services) are listed for every computer, this one included, even
+where they are missing. Their text names each computer's commands, so **Sync**
+installs them there rather than copying this computer's folder, into every
+directory an agent on that computer reads. Installing one here also brings them
+back after an earlier removal. Sheprd installs them on its own too: see
+[`[agent_skill]`](../crates/sheprd-gpui/config-gpui.example.toml).
+
 Only user folders containing SKILL.md are copied. Sheprd-managed files
-contain machine-specific commands and are protected on both ends. Repository
+are never copied or replaced by a copy. Repository
 and plugin directories are outside this catalog. Copies are one way and on demand.
 A remote-only skill stays on that computer. Each inventory allows 512 folders,
 64 MiB and 16,384 entries in total. A single folder allows 256 files,

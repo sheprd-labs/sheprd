@@ -561,6 +561,7 @@ pub(super) fn item_text(item: Item, wanted: Option<&Wanted>) -> String {
         Item::Suite => fl!("host-setup-item-suite"),
         Item::Core => fl!("host-setup-item-core"),
         Item::Chats => fl!("host-setup-item-chats"),
+        Item::Skills => fl!("host-setup-item-skills"),
         Item::Agent(agent) => agent.label().to_owned(),
         Item::Repo(index) => (wanted.and_then(|wanted| wanted.repos.get(index)))
             .map(|repo| repo.path.clone())

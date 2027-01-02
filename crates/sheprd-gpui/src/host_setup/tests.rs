@@ -541,6 +541,11 @@ fn missing_desktop_offers_one_suite_without_duplicate_helper_installs() {
             .map(|row| row.item)
             .collect();
         assert_eq!(selected, [Item::Suite]);
+        // The suite does not bring the skills, so a repair ticks both.
+        let report = format!("system\t{system}\nmissing-suite\nmissing-skills\n");
+        let rows = Row::choices(&wanted, &survey::parse(&report));
+        let picked = rows.iter().filter(|row| row.picked).map(|row| row.item);
+        assert_eq!(picked.collect::<Vec<_>>(), [Item::Suite, Item::Skills]);
         let present = survey::parse(&format!("system\t{system}\ncore\nchats\n"));
         assert_eq!(
             plan::plan(&wanted, &present),

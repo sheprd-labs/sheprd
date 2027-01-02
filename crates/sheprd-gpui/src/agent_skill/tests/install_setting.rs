@@ -4,6 +4,7 @@ fn installed() -> AgentSkill {
     AgentSkill {
         choice: Some(Choice::Installed),
         ask: true,
+        adopt: false,
         install: None,
         path: None,
         refresh: false,
@@ -21,6 +22,44 @@ fn nothing_is_offered_or_sent_to_hosts_before_the_setting_loads(cx: &mut gpui::T
         assert_eq!(AgentSkill::remote_choice(cx), Some(Choice::Installed));
         assert!(AgentSkill::take_ask(cx));
         assert!(!AgentSkill::take_ask(cx));
+    });
+}
+
+#[gpui::test]
+fn always_covers_hosts_and_never_asks_unless_the_user_removed_it(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(AgentSkill::unasked());
+        AgentSkill::allow(cx, SkillInstall::Ask);
+        assert!(!AgentSkill::on_hosts(cx), "not before an answer");
+        AgentSkill::allow(cx, SkillInstall::Always);
+        assert!(!AgentSkill::take_ask(cx));
+        assert!(AgentSkill::on_hosts(cx));
+
+        AgentSkill::choose(Choice::Declined, cx);
+        assert!(!AgentSkill::on_hosts(cx));
+        assert_eq!(AgentSkill::remote_choice(cx), Some(Choice::Declined));
+
+        AgentSkill::choose(Choice::Installed, cx);
+        assert!(AgentSkill::on_hosts(cx));
+        AgentSkill::allow(cx, SkillInstall::Local);
+        assert!(!AgentSkill::on_hosts(cx));
+    });
+}
+
+#[gpui::test]
+fn a_removed_skill_is_never_adopted_again(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(AgentSkill {
+            choice: None,
+            adopt: true,
+            ..installed()
+        });
+        AgentSkill::allow(cx, SkillInstall::Off);
+        AgentSkill::choose(Choice::Declined, cx);
+        // Adopting would write this machine's skills, so stop at the flag.
+        assert!(!cx.global::<AgentSkill>().adopt);
+        AgentSkill::allow(cx, SkillInstall::Always);
+        assert_eq!(AgentSkill::choice(cx), Some(Choice::Declined));
     });
 }
 

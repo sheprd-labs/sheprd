@@ -4,7 +4,7 @@ use crate::{
     i18n::fl,
     settings_window::{
         SettingsWindow,
-        pages::skills::{Pair, Status},
+        pages::skills::{Pair, Source, Status},
         ui,
     },
 };
@@ -303,6 +303,14 @@ impl SettingsWindow {
 
     fn skill_explanation(&self, pair: &Pair, status: Status) -> String {
         let host = self.skills.hosts.get(pair.host);
+        if self.skills.is_sheprds(&pair.name) {
+            match status {
+                Status::Ready => return fl!("settings-skills-sheprd-ready"),
+                Status::Missing => return fl!("settings-skills-sheprd-missing"),
+                Status::Blocked => return fl!("settings-skills-sheprd-own"),
+                _ => {}
+            }
+        }
         match status {
             Status::Setup => match host.and_then(|h| h.inventory()) {
                 Some(inv) if inv.is_mac() => fl!(
@@ -643,6 +651,7 @@ impl SettingsWindow {
             .first()
             .and_then(|h| h.inventory())
             .and_then(|inv| inv.skills.get(&pair.name))
+            .filter(|source| !source.managed)
         {
             detail = detail.child(fl!("settings-skills-files")).children(
                 source
@@ -658,20 +667,30 @@ impl SettingsWindow {
         let page = &self.skills;
         let count = page.review.iter().filter(|c| c.selected).count();
         let entries = page.review.iter().enumerate().map(|(index, change)| {
-            let label = if change.before.is_some() {
+            let sheprd = change.source == Source::Sheprd;
+            let label = if matches!(
+                &change.source,
+                Source::Copy {
+                    before: Some(_),
+                    ..
+                }
+            ) {
                 fl!("settings-skills-update")
             } else {
                 fl!("settings-skills-install")
             };
             let id = format!("skills-select-{index}");
-            let title = format!("{label} · {} → {}", change.name, change.target);
-            let files = page
-                .hosts
-                .first()
-                .and_then(|h| h.inventory())
-                .and_then(|inv| inv.skills.get(&change.name))
-                .map(|s| s.paths.join(", "))
-                .unwrap_or_default();
+            let title = format!("{label} · {} → {}", change.name, change.label);
+            let files = if sheprd {
+                fl!("settings-skills-sheprd-missing")
+            } else {
+                page.hosts
+                    .first()
+                    .and_then(|h| h.inventory())
+                    .and_then(|inv| inv.skills.get(&change.name))
+                    .map(|s| s.paths.join(", "))
+                    .unwrap_or_default()
+            };
             row()
                 .id(id.clone())
                 .debug_selector(move || id.clone())
