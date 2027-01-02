@@ -192,7 +192,7 @@ pub(crate) const RAIL_TABS_OFF: &str = "The person turned the right pane's tabs 
 /// What the agent has been told in this conversation.
 #[derive(Debug, Default)]
 pub(crate) struct Context {
-    /// Antigravity receives each prompt directly, without Sheprd annotations.
+    /// Antigravity skips the regular prompt templates, device, and memory notes.
     direct: bool,
     facts: Facts,
     /// How to look for what a search did not find, escaped for the note and
@@ -250,8 +250,7 @@ impl Context {
         }
     }
 
-    /// Toggles pass-through mode when switching to or from an agent (such as
-    /// Antigravity) that receives each prompt directly without Sheprd notes.
+    /// Switches to or from Antigravity's reduced set of notes.
     pub(crate) fn set_direct(&mut self, direct: bool) {
         self.direct = direct;
     }
@@ -416,6 +415,19 @@ impl Context {
         Some(block)
     }
 
+    /// The launch guide is shared by regular and direct chats. Compare the
+    /// escaped text with what the agent heard, including on replay.
+    fn chat(&mut self) -> Option<String> {
+        let sheprd = self.launch.as_deref()?;
+        let guide = note::escape(&launch::guide(sheprd, &self.facts.agent, &self.running));
+        if self.told.chat.as_ref() == Some(&guide) {
+            return None;
+        }
+        let block = note::chat(&guide);
+        self.told.chat = Some(guide);
+        Some(block)
+    }
+
     /// The agent summarized its conversation, which may have dropped its
     /// role: the next prompt tells it again.
     pub(crate) fn compacted(&mut self) {
@@ -509,25 +521,18 @@ impl Context {
         let guest_wrote = origin.as_ref().is_some_and(|origin| origin.guest.is_some());
         let role = if guest_wrote { None } else { self.role() };
         if self.direct {
-            // A finder needs its guide, a role its instructions, clients showing `::next` buttons
-            // need the suggestion prompt, and guests reading along call for
-            // care, on every ACP agent, including Antigravity. Other Sheprd
-            // notes stay out.
+            // A worker's brief has no device origin. Only a guest's message
+            // defers the launch guide until the next non-guest prompt.
+            let chat = if guest_wrote { None } else { self.chat() };
             let mut body = String::new();
             if let Some(find) = self.find.take() {
                 body.push_str(&note::find(&find));
             }
-            if let Some(role) = &role {
+            for block in [role, chat, sharing].into_iter().flatten() {
                 if !body.is_empty() {
                     body.push('\n');
                 }
-                body.push_str(role);
-            }
-            if let Some(sharing) = &sharing {
-                if !body.is_empty() {
-                    body.push('\n');
-                }
-                body.push_str(sharing);
+                body.push_str(&block);
             }
             let guest = origin.as_ref().and_then(|origin| origin.guest.as_ref());
             let suggesting = origin
@@ -577,11 +582,7 @@ impl Context {
             .instructions(&self.facts)
             .map(|text| note::escape(&text))
             .filter(|text| self.told.instructions.as_ref() != Some(text));
-        let chat = self
-            .launch
-            .as_deref()
-            .map(|sheprd| note::escape(&launch::guide(sheprd, &self.facts.agent, &self.running)))
-            .filter(|text| self.told.chat.as_ref() != Some(text));
+        let chat = self.chat();
         let memory = self
             .memory
             .clone()
@@ -677,8 +678,7 @@ impl Context {
         }
         if let Some(chat) = chat {
             body.push('\n');
-            body.push_str(&note::chat(&chat));
-            self.told.chat = Some(chat);
+            body.push_str(&chat);
         }
         if let Some(memory) = memory {
             body.push('\n');
@@ -777,8 +777,7 @@ impl Context {
     }
 
     /// A guest's words as the agent gets them: nothing in them can pass
-    /// for Sheprd's note, and a chat that sends no notes names the guest
-    /// ahead of them.
+    /// for Sheprd's note. Direct mode names the guest ahead of their words.
     pub(crate) fn guest_words(&self, guest: &sheprd_chat_protocol::Guest, text: &str) -> String {
         let text = note::defuse(text);
         if self.direct {

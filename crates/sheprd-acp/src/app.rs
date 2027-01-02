@@ -555,9 +555,8 @@ pub(crate) fn run_owned(
         AgentChoice::Command { .. } => None,
     };
     // A file of the user's that cannot be used says so in the chat, which
-    // then uses the built-in text. A fixed Antigravity chat never annotates
-    // prompts, so it skips loading prompt files; a `--choose` chat still loads
-    // them in case the person switches to another agent.
+    // then uses the built-in text. A fixed Antigravity chat skips custom
+    // prompt files. A `--choose` chat loads them in case the agent changes.
     let prompts = if !options.choose && harness == Some(crate::agents::Agent::Antigravity) {
         crate::context::Prompts::default()
     } else {

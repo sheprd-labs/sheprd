@@ -2290,8 +2290,9 @@ tool output when guests see tool calls. It goes with the next prompt, once,
 and again when that changes; when sharing ends the agent hears that too. The
 remote control daemon says so with `Command::SetShared` on its own connection,
 which takes its shares with it. Antigravity gets this block as well.
-Antigravity receives direct prompts without these annotations or Sheprd's
-prompt templates and memory notes.
+Antigravity also receives the [chat launch guide](#starting-a-chat-like-this-one),
+including on a worker's first brief. It skips device annotations, custom
+prompt templates, and repository memory.
 A message the person said aloud carries `spoken` in its origin, which the
 remote control daemon keeps from the phone's claimed origin (the one part
 only the phone knows). Its note ends with `spoken.md`, which asks for an

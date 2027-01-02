@@ -55,6 +55,23 @@ fn the_agent_is_told_again_when_its_settings_or_agent_change() {
 }
 
 #[test]
+fn direct_mode_defers_the_guide_for_guests_and_refreshes_it_after_a_model_change() {
+    let mut context = context();
+    context.switched("Antigravity");
+    context.set_direct(true);
+    let guest = Origin::guest(sheprd_chat_protocol::Guest::new("Bob", "tma"));
+    assert_eq!(context.before(Some(guest)), None);
+
+    let note = context.before(Some(DESKTOP)).unwrap();
+    assert!(note.contains("--agent antigravity"));
+    assert!(!note.contains("device="));
+    assert_eq!(context.before(None), None);
+    context.running(running("Gemini"));
+    assert!(context.before(None).unwrap().contains("model Gemini"));
+    assert_eq!(context.before(None), None);
+}
+
+#[test]
 fn a_continued_chat_remembers_what_it_was_told() {
     let mut first = context();
     first.running(running("Opus"));

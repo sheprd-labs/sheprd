@@ -487,10 +487,8 @@ impl<R: FnMut(Update)> Session<R> {
             cwd: config.cwd.display().to_string(),
         };
         // Memory opens here, on the session's thread, which also runs the
-        // prompts that recall from it. A fixed Antigravity chat never sends
-        // Sheprd notes, so it skips opening memory; a `--choose` chat keeps
-        // context ready in case it switches to another agent, while bypassing
-        // notes whenever Antigravity is active.
+        // prompts that recall from it. Antigravity skips memory notes. A
+        // `--choose` chat keeps memory ready in case the agent changes.
         let direct = config.harness == Some(Agent::Antigravity);
         let may_annotate = !direct || config.choices.is_some();
         let (recall, starts) = if may_annotate && config.sheprd.is_some() {
