@@ -1,5 +1,6 @@
 """Run identically here and over SSH. Only an explicit install writes files."""
 import base64
+import errno
 import fcntl
 import hashlib
 from itertools import islice
@@ -17,7 +18,7 @@ HOME = Path.home()
 ROOT = HOME / ".agents" / "skills"
 BACKUPS = HOME / ".agents" / ".sheprd-backups"
 SLUG = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}"
-PENDING = BACKUPS / ".pending"
+MOUNT_BACKUPS = ROOT / ".sheprd-backups"
 LIMIT = 4 * 1024 * 1024
 MAX_ENTRIES = 1024
 MAX_SKILLS = 512
@@ -135,7 +136,8 @@ def bundle(path, budget, source=False, collect=False, measure=False):
 def folders(replacing=None):
     if not ROOT.exists():
         return
-    names = entries(ROOT, 1024)
+    names = [n for n in entries(ROOT, 1025) if n != MOUNT_BACKUPS.name]
+    require(len(names) <= 1024, "Too many entries in skills directory")
     if replacing is not None and replacing not in names and len(names) >= 1024:
         raise CapacityError("Too many entries in skills directory")
     count = int(replacing is not None)
@@ -172,71 +174,84 @@ def inventory(local):
 
 
 def check_recovery():
-    directory(BACKUPS)
-    directory(PENDING)
-    if PENDING.exists():
-        with os.scandir(PENDING) as listing:
-            if next(listing, None) is not None:
-                raise ValueError("Interrupted update. Check ~/.agents/.sheprd-backups/.pending "
-                                 "before syncing again.")
+    for root in (BACKUPS, MOUNT_BACKUPS):
+        pending = root / ".pending"
+        directory(root)
+        directory(pending)
+        if pending.exists():
+            with os.scandir(pending) as listing:
+                if next(listing, None) is not None:
+                    raise ValueError(f"Interrupted update. Check ~/{pending.relative_to(HOME)} "
+                                     "before syncing again.")
+
+
+def preserve(destination):
+    # The first rename itself records the unfinished transaction. A bind
+    # mount may reject a rename even when both st_dev values are identical.
+    for root in (BACKUPS, MOUNT_BACKUPS):
+        pending = root / ".pending"
+        directory(root, True)
+        directory(pending, True)
+        backup = pending / destination.name
+        try:
+            destination.rename(backup)
+        except OSError as error:
+            if root == BACKUPS and error.errno == errno.EXDEV:
+                continue
+            raise
+        return backup
+
+
+def publish(stage, destination, before):
+    exists = os.path.lexists(destination)
+    require(exists == (before is not None), "Destination changed. Refresh skills.")
+    backup = None
+    if exists:
+        require(bundle(destination, capacity())[0] == before,
+                "Destination changed. Refresh skills.")
+        backup = preserve(destination)
+    try:
+        if backup:
+            require(bundle(backup, capacity())[0] == before, "Destination changed")
+        require(not os.path.lexists(destination), "Destination changed")
+        stage.rename(destination)
+        if backup:
+            final = tempfile.mkdtemp(dir=backup.parent.parent, prefix=destination.name + "-")
+            backup.rename(Path(final) / destination.name)
+    except Exception:
+        if backup and not os.path.lexists(destination):
+            backup.rename(destination)
+        raise
 
 
 def install(name, request):
-    destination = ROOT / name
-    before = request["before"]
-    # Serialize cooperating writers. A second check after moving the previous
-    # copy also catches edits made while the replacement was being staged.
-    with tempfile.TemporaryDirectory(dir=ROOT.parent, prefix=".incoming-") as work:
-        stage = Path(work) / name
-        stage.mkdir(mode=0o700)
-        files = request["files"]
-        require(0 < len(files) <= 256, "Invalid bundle")
-        for path, (executable, encoded) in files.items():
-            valid_path(path)
-            target = stage / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("xb") as output:
-                output.write(base64.b64decode(encoded, validate=True))
-            target.chmod(0o700 if executable else 0o600)
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check_recovery()
+        # Measure before creating the stage so it never consumes a catalog slot.
         budget = capacity()
-        require(bundle(stage, budget)[0] == request["digest"], "Invalid content")
-        fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            check_recovery()
-            # Count the projected catalog, including the stage exactly once.
-            # Inspect metadata only for unchanged folders, never rehash their bytes.
-            for entry in folders(replacing=name):
-                try:
-                    bundle(entry, budget, measure=True)
-                except (ValueError, OSError):
-                    continue  # Same unsupported folders as inventory().
-            exists = os.path.lexists(destination)
-            require(exists == (before is not None), "Destination changed. Refresh skills.")
-            backup = None
-            if exists:
-                require(bundle(destination, capacity())[0] == before,
-                        "Destination changed. Refresh skills.")
-                directory(BACKUPS, True)
-                # The first rename itself records the unfinished transaction.
-                # A hard exit leaves the old copy visible to check_recovery().
-                final = Path(tempfile.mkdtemp(dir=BACKUPS, prefix=name + "-")) / name
-                directory(PENDING, True)
-                backup = PENDING / name
-                destination.rename(backup)
+        for entry in folders(replacing=name):
             try:
-                if backup:
-                    require(bundle(backup, capacity())[0] == before, "Destination changed")
-                require(not os.path.lexists(destination), "Destination changed")
-                stage.rename(destination)
-                if backup:
-                    backup.rename(final)
-            except Exception:
-                if backup and not os.path.lexists(destination):
-                    backup.rename(destination)
-                raise
-        finally:
-            os.close(fd)
+                bundle(entry, budget, measure=True)
+            except (ValueError, OSError):
+                continue  # Same unsupported folders as inventory().
+        with tempfile.TemporaryDirectory(dir=ROOT, prefix=".incoming-") as work:
+            stage = Path(work) / name
+            stage.mkdir(mode=0o700)
+            files = request["files"]
+            require(0 < len(files) <= 256, "Invalid bundle")
+            for path, (executable, encoded) in files.items():
+                valid_path(path)
+                target = stage / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as output:
+                    output.write(base64.b64decode(encoded, validate=True))
+                target.chmod(0o700 if executable else 0o600)
+            require(bundle(stage, budget)[0] == request["digest"], "Invalid content")
+            publish(stage, ROOT / name, request["before"])
+    finally:
+        os.close(fd)
     return True
 
 

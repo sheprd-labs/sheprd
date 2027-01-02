@@ -15,13 +15,15 @@ Opening the page reads inventories. Press Refresh after editing files or changin
   since either computer could have the newer version.
 - **Apply** sends only checked folders. Each copy is independent. Sheprd
   verifies the source and destination again and keeps the previous folder
-  under ~/.agents/.sheprd-backups on that host. If an edit invalidates the
+  under `~/.agents/.sheprd-backups` on that host. If the skills directory is
+  a separate mount, backups stay under `~/.agents/skills/.sheprd-backups`
+  so the rename stays on one filesystem. If an edit invalidates the
   review, refresh and compare before trying again. Backups stay until you
   remove them. Closing the window cancels outstanding work.
   Each scan or folder transfer has a one-minute deadline.
 
 If an update stops between renames, Sheprd pauses sync for that host. Look
-in `~/.agents/.sheprd-backups/.pending/` for the original folder. If the
+in the backup directory’s `.pending/` folder shown in the error. If the
 active folder is missing, move the original back into `~/.agents/skills/`.
 If both exist, compare them first and move the pending folder to a safe
 backup location outside `.pending`. Refresh once the pending directory is

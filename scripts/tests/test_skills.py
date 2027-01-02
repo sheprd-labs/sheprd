@@ -65,6 +65,69 @@ class Skills(unittest.TestCase):
         backups = list((self.remote / ".agents/.sheprd-backups").glob("*/my-skill/SKILL.md"))
         self.assertEqual([file.read_text() for file in backups], ["v1"])
 
+    def test_stage_is_inside_skills_and_does_not_count_toward_root_limit(self):
+        self.dst.parent.mkdir(parents=True)
+        for i in range(1023):
+            (self.dst.parent / f".other-{i}").touch()
+        # Observe both real renames without modifying the filesystem calls.
+        driver = """
+import runpy, sys
+from pathlib import Path
+def observe(event, args):
+    if event == "os.rename" and args[1] == sys.argv[2]:
+        assert Path(args[0]).parent.parent == Path(args[1]).parent
+sys.addaudithook(observe)
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+        first = self.plan()
+        for plan in (first, self.plan(first["digest"])):
+            subprocess.run(
+                [sys.executable, "-I", "-c", driver, str(WORKER), str(self.dst)],
+                env=dict(os.environ, HOME=str(self.remote)), timeout=5, text=True,
+                input=json.dumps(dict(action="install", **plan)), check=True,
+                stdout=subprocess.PIPE)
+            self.assertEqual(self.scan(self.remote)["my-skill"]["digest"], first["digest"])
+
+    def test_mount_backup_blocks_retries_until_recovered(self):
+        pending = self.dst.parent / ".sheprd-backups/.pending/my-skill"
+        pending.mkdir(parents=True)
+        (pending / "SKILL.md").write_text("recover me")
+        self.assertIn("skills/.sheprd-backups/.pending", self.invoke(self.remote, "scan", fail=True))
+        self.invoke(self.remote, "install", fail=True, **self.plan())
+        self.assertFalse(self.dst.exists())
+        pending.rename(self.dst)
+        self.assertEqual(set(self.scan(self.remote)), {"my-skill"})
+
+    @unittest.skipUnless(Path("/dev/shm").is_dir(), "requires a separate temporary filesystem")
+    def test_replacement_across_real_filesystems(self):
+        with TemporaryDirectory(dir="/dev/shm") as other:
+            if os.stat(other).st_dev == self.remote.stat().st_dev:
+                self.skipTest("temporary directories share one filesystem")
+            # Run the worker with the standard backup path on the other volume.
+            driver = """
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("worker", sys.argv[1])
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+worker.BACKUPS = Path(sys.argv[2])
+for request in json.load(sys.stdin):
+    worker.main(request)
+"""
+            first = self.plan()
+            (self.src / "SKILL.md").write_text("v2")
+            second = self.plan(first["digest"])
+            subprocess.run(
+                [sys.executable, "-IB", "-c", driver, str(WORKER), other],
+                env=dict(os.environ, HOME=str(self.remote)), timeout=5, text=True,
+                input=json.dumps([dict(action="install", **plan) for plan in (first, second)]),
+                check=True)
+            self.assertEqual((self.dst / "SKILL.md").read_text(), "v2")
+            backups = self.dst.parent / ".sheprd-backups"
+            self.assertEqual([p.read_text() for p in backups.glob("*/my-skill/SKILL.md")], ["v1"])
+            self.assertEqual(list((backups / ".pending").iterdir()), [])
+            self.assertEqual(set(self.scan(self.remote)), {"my-skill"})
+
     def test_stale_source_destination_or_missing_refused(self):
         first = self.plan()
         self.invoke(self.remote, "install", **first)
