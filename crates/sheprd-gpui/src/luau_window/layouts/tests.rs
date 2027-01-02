@@ -1,6 +1,10 @@
-use super::{Data, Layouts, is_reserved_mod_name, slugify};
+use super::{Data, Handle, Handled, Layouts, Native, is_reserved_mod_name, slugify};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use tempfile::{TempDir, tempdir};
 
 fn make_tempdir() -> TempDir {
@@ -38,7 +42,10 @@ fn create_persists_valid_layout_and_publishes_it_in_snapshot() {
             ("show_status_bar", false.into()),
         ]),
     )]);
-    assert!(provider.handle_message(&create));
+    assert_eq!(
+        provider.handle_message(&create),
+        Handled::Created("custom:deep-review".into())
+    );
 
     let snap = provider.snapshot();
     assert_eq!(snap["created_seq"], 1);
@@ -300,4 +307,52 @@ fn scaffold_rejects_builtin_and_bundled_mod_names() {
             );
         }
     }
+}
+
+#[test]
+fn a_created_layout_is_listed_then_named_to_the_shell_that_asked() {
+    let dir = make_tempdir();
+    let mut provider = Layouts::in_dir(dir.path().to_path_buf());
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let events = heard.clone();
+    let host = Handle::new(
+        "sheprd_layouts",
+        Path::new("."),
+        Data::Nil,
+        Arc::new(move |event| {
+            if let Ok(mut heard) = events.lock() {
+                heard.push(format!("{event:?}"));
+            }
+        }),
+    );
+    let mut create = |name: &str| {
+        let message = Data::map([("create", Data::map([("name", name.into())]))]);
+        provider.receive(&host, "shell", message);
+        heard
+            .lock()
+            .map(|mut heard| std::mem::take(&mut *heard))
+            .unwrap_or_default()
+    };
+
+    // A taken name gets another id, which only the provider knows.
+    for id in ["custom:ops", "custom:ops-2"] {
+        let said = create("Ops");
+        let [listed, answer] = &said[..] else {
+            panic!("expected the list, then the answer: {said:?}");
+        };
+        assert!(
+            listed.starts_with("Published ") && listed.contains(id),
+            "{listed}"
+        );
+        assert!(
+            answer.starts_with("Sent ") && answer.contains("layout_created") && answer.contains(id),
+            "{answer}"
+        );
+    }
+    // One that could not be made shows nothing.
+    let said = create(" ");
+    assert!(
+        said.iter().all(|event| !event.starts_with("Sent ")),
+        "{said:?}"
+    );
 }

@@ -3,41 +3,14 @@ use super::*;
 use std::fs;
 
 #[cfg(unix)]
-fn var<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
-    |name| {
-        set.iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.into())
-    }
-}
-
-#[cfg(unix)]
 #[test]
-fn folders_are_found_by_moonframes_own_rule() {
-    let home = [("HOME", "/home/me")];
+fn the_windows_place_is_in_moonframes_state_folder() {
+    let home = |name: &str| (name == "HOME").then(|| "/home/me".into());
     assert_eq!(
-        window_file(var(&home)),
+        window_file(home),
         Some("/home/me/.local/state/sheprd/window.json".into())
     );
-    assert_eq!(
-        user_folder(var(&home)),
-        Some("/home/me/.config/sheprd".into())
-    );
-    let xdg = [
-        ("HOME", "/home/me"),
-        ("XDG_CONFIG_HOME", "/xdg/config"),
-        ("XDG_STATE_HOME", "/xdg/state"),
-    ];
-    assert_eq!(
-        window_file(var(&xdg)),
-        Some("/xdg/state/sheprd/window.json".into())
-    );
-    assert_eq!(user_folder(var(&xdg)), Some("/xdg/config/sheprd".into()));
-    // Moonframe ignores a relative one, as the specification says to.
-    let relative = [("HOME", "/home/me"), ("XDG_STATE_HOME", "state")];
-    assert_eq!(window_file(var(&relative)), window_file(var(&home)));
-    // Windows sets none of them: nothing to carry the place to.
-    assert_eq!(window_file(var(&[("USERPROFILE", "/users/me")])), None);
+    assert_eq!(window_file(|_| None), None);
 }
 
 #[test]

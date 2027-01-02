@@ -109,7 +109,7 @@ fn resolve_dirs_returns_none_without_home_or_xdg_cache_home() -> anyhow::Result<
     let pack = tmp.path().join("pack");
     fs::create_dir_all(pack.join("png"))?;
 
-    // Simulates Windows where neither HOME nor XDG_CACHE_HOME is set.
+    // Neither XDG_CACHE_HOME nor a home folder is set.
     let resolved = resolve_dirs_with(|name| match name {
         "MATERIAL_ICON_THEME_DIR" => Some(pack.as_os_str().to_owned()),
         _ => None,

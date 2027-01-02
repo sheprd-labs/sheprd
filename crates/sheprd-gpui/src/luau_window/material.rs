@@ -8,6 +8,7 @@
 //! Moonframe's image cache directory cannot be matched, this publishes `null`
 //! and `sheprd-file-icon.luau` falls back to its built-in colored vector icons.
 
+use super::folders::Folder;
 use moonframe::{Data, Handle, Native, moonframe_core::MAX_IMAGE_BYTES};
 use serde_json::{Map, Value, json};
 use std::{
@@ -86,11 +87,10 @@ impl Native for Material {
 /// Moonframe-allowed image cache directory are available.
 ///
 /// Moonframe only permits `ui.image` to load files from the app's layers or
-/// `moonframe_packages::paths::images()`, which is
-/// `<XDG_CACHE_HOME or HOME/.cache>/<NAME>/images`. When neither variable is
-/// set (for example on Windows without `HOME`), Moonframe uses an internal
-/// per-run temporary directory that providers cannot match, so this returns
-/// `None` rather than publishing paths `ui.image` would reject.
+/// `moonframe_packages::paths::images()`, which is `images` in
+/// [`Folder::Cache`]. When no variable names that folder, Moonframe uses an
+/// internal per-run temporary directory that providers cannot match, so this
+/// returns `None` rather than publishing paths `ui.image` would reject.
 fn resolve_dirs_with(var: impl Fn(&str) -> Option<OsString>) -> Option<(PathBuf, PathBuf)> {
     let cache = moonframe_cache_dir(&var)?;
     let pack = find_pack_dir(&var)?;
@@ -104,10 +104,7 @@ fn non_empty(var: &impl Fn(&str) -> Option<OsString>, name: &str) -> Option<Path
 }
 
 fn moonframe_cache_dir(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    non_empty(var, "XDG_CACHE_HOME")
-        .filter(|dir| dir.is_absolute())
-        .or_else(|| non_empty(var, "HOME").map(|home| home.join(".cache")))
-        .map(|dir| dir.join(super::NAME).join("images").join("material"))
+    Some(Folder::Cache.find(var)?.join("images").join("material"))
 }
 
 fn find_pack_dir(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {

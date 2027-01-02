@@ -354,8 +354,9 @@ Moonframe numbers its windows. `Windows` keeps each one's main view by that
 number, `Feed` publishes to it alone (`Handle::publish_json_to`), and `Lines`
 hands a mod's action to the window its message names (`Origin::window`). A
 provider that keeps something per window does the same, as `sheprd_details`
-does with the folder being browsed; `sheprd_layouts` and `material` are the
-same for all.
+does with the folder being browsed. `sheprd_layouts` and `material` are the same
+for all, but a layout made with **+ New** shows only in the window that made it:
+the provider answers that one with `layout_created`.
 
 Only the first window keeps its mods' state for the next launch. The places of
 the others are in Sheprd's own `window-state.json`, and as many come back.

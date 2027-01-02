@@ -25,6 +25,7 @@ use {
 mod agent_tools;
 mod budget;
 mod details;
+mod folders;
 mod layouts;
 mod material;
 mod native_region;

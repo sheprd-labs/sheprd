@@ -4,6 +4,7 @@
 use super::Data;
 use moonframe::moonframe_core::{Node, Roots, Workspace};
 
+mod created;
 mod crumbs;
 mod offered;
 mod pane_drag;
@@ -149,23 +150,14 @@ fn create_layout(workspace: &mut Workspace, name: &str) {
     workspace.flush();
 }
 
-#[test]
-fn a_layout_another_window_made_is_listed_but_not_shown() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("moonframe/app");
-    let mut workspace = Workspace::open(Roots::new([root]), true);
-    workspace.set_host("sheprd", layouts_host(true, false));
-    workspace.set_host(
-        "sheprd_layouts",
-        custom_layout_host_data(1.0, Some("custom:deep-review")),
+/// The provider's answer to the window that made the layout `id`.
+fn layout_created(workspace: &mut Workspace, id: &str) {
+    workspace.send(
+        "provider:sheprd_layouts",
+        "shell",
+        Data::map([("layout_created", id.into())]),
     );
     workspace.flush();
-    let mut found = Vec::new();
-    let view = workspace.shell().view();
-    mounts(
-        view.unwrap_or_else(|| panic!("missing shell view")),
-        &mut found,
-    );
-    assert!(!found.contains(&"pipeline"), "{found:?}");
 }
 
 #[test]
@@ -179,6 +171,7 @@ fn user_created_layout_appears_in_switcher_and_auto_activates_with_body_intact()
         custom_layout_host_data(1.0, Some("custom:deep-review")),
     );
     workspace.flush();
+    layout_created(&mut workspace, "custom:deep-review");
 
     let shell = workspace.shell();
     assert!(shell.error().is_none(), "{:?}", shell.error());
@@ -278,6 +271,7 @@ fn custom_split_tree_layout_mounts_exact_leaves_with_body_intact() {
         ]),
     );
     workspace.flush();
+    layout_created(&mut workspace, "custom:ops-split");
 
     let shell = workspace.shell();
     assert!(shell.error().is_none(), "{:?}", shell.error());
@@ -479,6 +473,7 @@ fn reset_targets_suffixed_duplicate_custom_layout_id() {
         ]),
     );
     workspace.flush();
+    layout_created(&mut workspace, "custom:ops-deck-2");
 
     // Drag a pane inside the suffixed custom layout, then reset using its active layout_id.
     workspace.send(

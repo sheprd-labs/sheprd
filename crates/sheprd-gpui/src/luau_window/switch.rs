@@ -2,6 +2,7 @@
 //! before Moonframe, and going on without the person's own copies of the
 //! layout when they cannot be drawn.
 
+use super::folders::Folder;
 use crate::embed::Startup;
 use std::{
     ffi::{OsStr, OsString},
@@ -19,14 +20,9 @@ pub(super) const NO_USER: &str = "--no-user";
 const CHECK_WAIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
 
-/// Where Moonframe finds this window's place (`moonframe::placement`), by its
-/// own rule for the state folder.
+/// Where Moonframe finds this window's place (`moonframe::placement`).
 fn window_file(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let state = var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute())
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
-    Some(state.join(super::NAME).join("window.json"))
+    Some(Folder::State.find(var)?.join("window.json"))
 }
 
 /// Opens the first Luau window where the one before Moonframe was. The tabs, the
@@ -57,7 +53,7 @@ pub(crate) fn relaunch_without_copies(args: &[OsString]) -> Option<ExitCode> {
     if args.iter().any(|arg| arg == NO_USER) {
         return None;
     }
-    let folder = user_folder(|name| std::env::var_os(name))?;
+    let folder = Folder::Config.find(|name| std::env::var_os(name))?;
     if !shell_changed(&folder) {
         return None;
     }
@@ -77,7 +73,7 @@ pub(crate) fn relaunch_without_copies(args: &[OsString]) -> Option<ExitCode> {
 pub(super) fn left_out(args: &[OsString]) -> Option<PathBuf> {
     args.iter()
         .any(|arg| arg == NO_USER)
-        .then(|| user_folder(|name| std::env::var_os(name)))
+        .then(|| Folder::Config.find(|name| std::env::var_os(name)))
         .flatten()
         .filter(|folder| shell_changed(folder))
 }
@@ -101,15 +97,6 @@ fn check() -> Option<String> {
         }
     };
     shell_problem(&errors)
-}
-
-/// The folder Moonframe reads the person's copies from, by its own rule.
-fn user_folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let config = var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute())
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(config.join(super::NAME))
 }
 
 fn shell_changed(folder: &Path) -> bool {
