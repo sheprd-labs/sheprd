@@ -80,6 +80,7 @@ fn navigate_with_early_activation(
         // The worker holds the activation until focus is answered.
         assert!(view.live.activation.as_ref().unwrap().revision.is_none());
         assert!(!view.input_ready());
+        view.send(ClientPaneInputEvent::TextCommit("too early".into()), cx);
     });
     let body = if focus_ok {
         serde_json::json!({"result": {"type": "pane_info", "pane": {"pane_id": "destination"}}})
@@ -117,27 +118,20 @@ fn pipelined_activation_resumes_input_only_after_focus_ack_and_coherent_target(
 }
 
 #[gpui::test]
-fn failed_focus_keeps_input_fenced_despite_an_early_activation(cx: &mut gpui::TestAppContext) {
+fn a_refused_focus_drops_input_meant_for_it_and_keeps_the_old_pane(cx: &mut gpui::TestAppContext) {
     let (view, cx, mut server) = navigate_with_early_activation(cx, false);
     view.update(cx, |view, cx| {
-        // The floor is acknowledged, but the requested target never arrived.
-        assert!(!view.input_ready());
-        view.send(
-            ClientPaneInputEvent::TextCommit("not the old pane".into()),
-            cx,
-        );
-        view.endpoints[0]
-            .connection
-            .handle
-            .as_ref()
-            .unwrap()
-            .set_focus(&snapshot().boot_id, false)
-            .unwrap();
+        project_until(view, cx, "refusal settled", SheprdWindow::input_ready);
+        view.send(ClientPaneInputEvent::TextCommit("old pane".into()), cx);
     });
-    // The FIFO sentinel arrives with no pane input ahead of it.
+    // Text typed while the focus was in flight never arrives ahead of it.
+    let ClientMessage::ClientShellPaneInput { pane_id, events } = server.receive() else {
+        panic!("missing input after the refusal");
+    };
+    assert_eq!(Some(pane_id), snapshot().focused_pane_id);
     assert_eq!(
-        server.receive(),
-        ClientMessage::ClientShellFocus { focused: false }
+        events,
+        [ClientPaneInputEvent::TextCommit("old pane".into())]
     );
 }
 

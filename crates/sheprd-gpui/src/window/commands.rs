@@ -219,7 +219,16 @@ impl SheprdWindow {
             &self.endpoints[self.selected_endpoint].connection.handle,
             &self.live.snapshot,
         ) {
-            if let Err(error) = enqueue(handle, &snapshot.boot_id) {
+            let inbox = &self.endpoints[self.selected_endpoint].connection.inbox;
+            // Held while sending, so a refusal finds the request it answers.
+            let mut state = inbox.lock().ok();
+            let sent = enqueue(handle, &snapshot.boot_id).map(|request| {
+                if let Some(state) = &mut state {
+                    state.focus_request = Some(request);
+                }
+            });
+            drop(state);
+            if let Err(error) = sent {
                 self.local_error = Some(fl!(
                     "window-notices-request-failed",
                     operation = label,
@@ -263,7 +272,8 @@ impl SheprdWindow {
                 boot: snapshot.boot_id.clone(),
                 revision: None,
                 failed,
-                focus,
+                // Already refused when its request is gone.
+                focus: focus.filter(|_| state.focus_request.is_some()),
                 active: true,
             });
             state.invalidate_surface();

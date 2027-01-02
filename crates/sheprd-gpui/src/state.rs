@@ -165,6 +165,7 @@ pub struct LiveState {
     /// it so a slow link coalesces to the latest position instead of queueing
     /// a backlog.
     pub drag_request: Option<String>,
+    pub focus_request: Option<String>,
     /// The product announcement this client dismissed. It stays hidden until
     /// the daemon drops it from the snapshot, and reappears if the daemon
     /// rejects the dismissal.
@@ -267,6 +268,7 @@ impl Default for LiveState {
             tab_rename: None,
             pane_rename: None,
             drag_request: None,
+            focus_request: None,
             announcement_dismissal: None,
             supports_announcement_dismiss: false,
             supports_release_notes_dismiss: false,
@@ -419,6 +421,7 @@ impl LiveState {
             tab_rename,
             pane_rename,
             drag_request,
+            focus_request,
             announcement_dismissal,
             supports_announcement_dismiss,
             supports_release_notes_dismiss,
@@ -498,6 +501,7 @@ impl LiveState {
             && pending_rename(tab_rename, &self.tab_rename)
             && pending_rename(pane_rename, &self.pane_rename)
             && *drag_request == self.drag_request
+            && *focus_request == self.focus_request
             && *announcement_dismissal == self.announcement_dismissal
             && *supports_announcement_dismiss == self.supports_announcement_dismiss
             && *supports_release_notes_dismiss == self.supports_release_notes_dismiss
@@ -806,6 +810,7 @@ impl LiveState {
                     && !self.has_operation_result(&request_id)
                 {
                     self.error = Some(crate::daemon::Error::Response(error.clone()).localize());
+                    self.refuse_focus(&request_id);
                 }
                 if self.dismissal_request(&request_id)
                     && response.get("error").is_some_and(|error| !error.is_null())

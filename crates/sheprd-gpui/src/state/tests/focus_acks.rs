@@ -170,3 +170,34 @@ fn rejected_malformed_and_wrong_direction_acks_never_enable_input() {
     });
     assert!(state.activation.as_ref().unwrap().failed);
 }
+
+#[test]
+fn a_refused_focus_stays_pending_until_the_next_frame() {
+    let mut snapshot = snapshot();
+    let mut state = LiveState::default();
+    state.apply(ClientEvent::Snapshot(snapshot.clone()));
+    state.focus_request = Some("navigate".into());
+    state.activation = Some(SurfaceActivation {
+        focus: Some(crate::NavigationTarget::Pane("closed".into())),
+        ..activating(&snapshot)
+    });
+    state.apply(ClientEvent::Response {
+        request_id: "navigate".into(),
+        response: serde_json::json!({"error": {"code": "pane_not_found"}}),
+    });
+    state.apply(ClientEvent::Response {
+        request_id: "activate-1".into(),
+        response: serde_json::json!({"result": {
+            "type": "client_shell_surface_set", "active": true,
+            "projection_revision": snapshot.revision
+        }}),
+    });
+    assert!(state.activation_pending());
+    let next = Arc::make_mut(&mut snapshot);
+    next.revision += 1;
+    next.focused_pane_id = Some("replacement".into());
+    state.apply(ClientEvent::Snapshot(snapshot.clone()));
+    assert!(state.activation_pending());
+    state.apply(ClientEvent::Surface(surface(&snapshot)));
+    assert!(state.surface_ready() && !state.activation_pending());
+}

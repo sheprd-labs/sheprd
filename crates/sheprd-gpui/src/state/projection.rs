@@ -142,7 +142,29 @@ impl LiveState {
         }
     }
 
+    /// A refused focus change never shows its target. Wait for the pane Herdr
+    /// has focused instead, so input meant for the target is still dropped.
+    pub(super) fn refuse_focus(&mut self, request: &str) {
+        if self.focus_request.take_if(|id| id == request).is_some()
+            && let Some(snapshot) = self.snapshot.clone()
+        {
+            self.follow_refused_focus(&snapshot);
+        }
+    }
+
+    /// Only a refusal leaves a focus to wait for without its request.
+    fn follow_refused_focus(&mut self, snapshot: &ClientShellSnapshot) {
+        if self.focus_request.is_none()
+            && let Some(activation) = &mut self.activation
+            && activation.focus.is_some()
+        {
+            activation.focus =
+                (snapshot.focused_pane_id.clone()).map(crate::NavigationTarget::Pane);
+        }
+    }
+
     fn commit_snapshot(&mut self, snapshot: Arc<ClientShellSnapshot>) {
+        self.follow_refused_focus(&snapshot);
         let boot_changed = self
             .snapshot
             .as_ref()
