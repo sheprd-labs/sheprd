@@ -24,6 +24,7 @@ error-config-invalid-host-color = sidebar.hosts.{ $host } must be a #rgb or #rrg
 error-config-invalid-inbox-undo = inbox.undo_ms must be between 0 and 10000
 error-config-invalid-line-height = { $table }.line_height must be a finite number between 1 and 2 times the font size
 error-config-invalid-long-text = chat.long_*_chars must be 1–99999, and chat.long_*_lines 1–999
+error-config-invalid-long-turn-alert-minutes = chat.long_turn_alert_minutes must be between 0 and 10080 minutes
 error-config-invalid-scrollbar-grab-width = scrollbar_grab_width must be between 8 and 48 logical pixels
 error-config-invalid-scrollbar-width = scrollbar_width must be between 2 and 12 logical pixels
 error-config-invalid-project-size-table = project_size must be a TOML table

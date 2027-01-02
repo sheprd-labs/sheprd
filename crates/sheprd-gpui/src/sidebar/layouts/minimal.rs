@@ -122,6 +122,10 @@ impl RowLayout for Minimal {
         let muted = row.badge.as_ref().is_some_and(|badge| badge.muted);
         let shared = row.badge.as_ref().and_then(|badge| badge.shared.as_ref());
         let read_only = row.badge.as_ref().is_some_and(|badge| badge.read_only);
+        let overdue = row
+            .badge
+            .as_ref()
+            .and_then(|badge| badge.overdue.as_deref());
         let pr = row.badge.as_ref().and_then(|badge| badge.pr.as_ref());
         let mark = (line_height(cx.font) * 0.75).round();
         let worktree = parts::worktree(row.label, &row.icon, mark);
@@ -217,6 +221,11 @@ impl RowLayout for Minimal {
                 let amount =
                     super::super::progress::amount_text(row.label, progress.state, size, theme);
                 line.fixed(width, parts::first_line(width, amount, cx))
+            })
+            .when_some(overdue, |line, text| {
+                let width = super::super::row::overdue_pill_width(text, cx.font);
+                let pill = super::super::row::overdue_pill(row.label, text, cx.font, theme);
+                line.fixed(width, parts::first_line(width, pill, cx))
             })
             // Kept, not shrunk: the name fills the line, and a long one must
             // ellipsize before the number gives way.

@@ -7,7 +7,10 @@ use crate::{
     RemoteHost, ScriptHost, ScriptLimits, SshLane, run_script, run_script_command,
     script::run_powershell, shell_quote, ssh::powershell::rejected_posix,
 };
-use std::{path::PathBuf, sync::atomic::AtomicBool};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 /// Set `program` to the first remote-control executable on PATH, in the
 /// user install, or in a Mac app bundle. A capability-specific search
@@ -41,6 +44,12 @@ done
         $crate::find_remote_control!(@probe
             r#"printf '%s' '{}' | "$1" call capabilities 2>/dev/null"#,
             r#""commit-key.status""#, r#""commit-key.offer""#
+        )
+    };
+    (@skills) => {
+        $crate::find_remote_control!(@probe
+            r#"printf '%s' '{}' | "$1" call capabilities 2>/dev/null"#,
+            r#""skills.scan""#, r#""skills.install""#
         )
     };
     (@probe $command:literal, $($capability:literal),+) => {
@@ -119,6 +128,8 @@ pub struct ShellLink {
     host: Option<RemoteHost>,
     /// A fixed `sheprd-remote-control`, instead of finding the host's.
     program: Option<PathBuf>,
+    lane: SshLane,
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl ShellLink {
@@ -127,6 +138,8 @@ impl ShellLink {
         Self {
             host: None,
             program: None,
+            lane: SshLane::Quick,
+            cancelled: None,
         }
     }
 
@@ -135,6 +148,8 @@ impl ShellLink {
         Self {
             host: Some(host),
             program: None,
+            lane: SshLane::Quick,
+            cancelled: None,
         }
     }
 
@@ -142,6 +157,18 @@ impl ShellLink {
     /// for a caller that already knows where it is.
     pub fn with_program(mut self, program: PathBuf) -> Self {
         self.program = Some(program);
+        self
+    }
+
+    /// Selects the SSH multiplexing lane used for remote calls.
+    pub fn with_lane(mut self, lane: SshLane) -> Self {
+        self.lane = lane;
+        self
+    }
+
+    /// Shares a cancellation flag with the underlying script runner.
+    pub fn with_cancel(mut self, cancelled: Arc<AtomicBool>) -> Self {
+        self.cancelled = Some(cancelled);
         self
     }
 
@@ -154,11 +181,14 @@ impl ShellLink {
             None => {
                 use crate::link::{
                     Operation,
-                    ops::{CommitKeyOffer, CommitKeyStatus},
+                    ops::{CommitKeyOffer, CommitKeyStatus, SkillsInstall, SkillsScan},
                 };
                 let find = match name {
                     CommitKeyStatus::NAME | CommitKeyOffer::NAME => {
                         crate::find_remote_control!(@signing)
+                    }
+                    SkillsScan::NAME | SkillsInstall::NAME => {
+                        crate::find_remote_control!(@skills)
                     }
                     _ => crate::find_remote_control!(),
                 };
@@ -214,16 +244,17 @@ impl Link for ShellLink {
             output: limits.output,
             idle: limits.idle,
         };
-        let cancelled = AtomicBool::new(false);
+        let default_cancel = AtomicBool::new(false);
+        let cancelled = self.cancelled.as_deref().unwrap_or(&default_cancel);
         let ran = match (&self.host, local_command(self.program.as_deref(), name)) {
             // This machine runs the program itself: Windows has no `/bin/sh`.
             (None, Some(command)) => {
-                run_script_command(command, request, &mut reply, limits, &cancelled)
+                run_script_command(command, request, &mut reply, limits, cancelled)
             }
             (host, _) => {
                 let script_host = match host {
                     None => ScriptHost::Local,
-                    Some(RemoteHost::Ssh(target)) => ScriptHost::Ssh(target, SshLane::Quick),
+                    Some(RemoteHost::Ssh(target)) => ScriptHost::Ssh(target, self.lane),
                     Some(RemoteHost::Wsl(distro)) => ScriptHost::Wsl(distro),
                 };
                 let ran = run_script(
@@ -232,7 +263,7 @@ impl Link for ShellLink {
                     request,
                     &mut reply,
                     limits,
-                    &cancelled,
+                    cancelled,
                 );
                 match (host, ran) {
                     (Some(RemoteHost::Ssh(target)), Err(error))
@@ -240,12 +271,12 @@ impl Link for ShellLink {
                     {
                         let ran = run_powershell(
                             target,
-                            SshLane::Quick,
+                            self.lane,
                             &windows_script(name),
                             request,
                             &mut reply,
                             limits,
-                            &cancelled,
+                            cancelled,
                         );
                         // No PowerShell either: the first failure tells more.
                         match ran {

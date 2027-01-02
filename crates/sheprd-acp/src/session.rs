@@ -37,6 +37,7 @@ mod prs_ready;
 mod pull_requests;
 mod rail_panels;
 mod rail_tabs;
+mod react;
 mod repositories;
 mod reset;
 mod role;
@@ -421,6 +422,7 @@ impl<R: FnMut(Update)> Session<R> {
     pub(crate) fn new(mut config: Config, outbox: rpc::Outbox, report: R) -> Self {
         let mut transcript = Transcript::new(config.agent.clone());
         transcript.prompt_delivery_v1 = true;
+        transcript.can_react = true;
         transcript.runs_commands = cfg!(unix);
         transcript.private_commands = transcript.runs_commands;
         transcript.inbox = Some(sheprd_chat_protocol::inbox::State::new());

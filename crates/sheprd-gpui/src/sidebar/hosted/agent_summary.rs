@@ -332,7 +332,10 @@ fn transcript_activity(transcript: &Transcript, status: AgentStatus) -> Option<S
                 .take_while(|entry| {
                     !matches!(entry.kind, EntryKind::User { .. } | EntryKind::Turn(_))
                 })
-                .find(|entry| !matches!(entry.kind, EntryKind::Notice { .. }));
+                .find(|entry| {
+                    !matches!(entry.kind, EntryKind::Notice { .. })
+                        && !sheprd_chat_protocol::reaction::hidden(&entry.kind)
+                });
             let doing = match last_non_notice {
                 Some(entry) if matches!(entry.kind, EntryKind::Agent { .. }) => {
                     fl!("chat-working-writing")
@@ -504,7 +507,9 @@ fn idle_turn_summary(transcript: &Transcript) -> Option<String> {
         match &entry.kind {
             EntryKind::User { .. } => break,
             EntryKind::Agent { text } => {
-                if let Some(preview) = first_prose_line(text) {
+                if let Some(preview) =
+                    first_prose_line(sheprd_chat_protocol::reaction::split(text).1)
+                {
                     return Some(preview);
                 }
             }

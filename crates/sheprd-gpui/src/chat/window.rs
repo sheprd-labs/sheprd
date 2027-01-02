@@ -698,7 +698,7 @@ impl SheprdWindow {
         }
         if event.keystroke.key == "escape"
             && !event.keystroke.modifiers.modified()
-            && self.cancel_chat_dictation(pane_id, cx)
+            && (self.close_reaction_picker(pane_id, cx) || self.cancel_chat_dictation(pane_id, cx))
         {
             cx.stop_propagation();
             window.prevent_default();

@@ -16,6 +16,8 @@ WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
 SECTIONS = re.split(r"^  ([a-z-]+):\n", WORKFLOW.split("\njobs:\n", 1)[1], flags=re.M)
 JOBS = dict(zip(SECTIONS[1::2], SECTIONS[2::2]))
 NOTICES = (ROOT / ".github/actions/release-notices/action.yml").read_text()
+# The dependency check that generates the same report before a merge.
+NOTICES_CHECK = (ROOT / ".github/workflows/supply-chain.yml").read_text().split("\n  release-notices:\n", 1)[1]
 
 
 class ParallelBuilds(unittest.TestCase):
@@ -35,7 +37,7 @@ class ParallelBuilds(unittest.TestCase):
 
     def test_notices_are_locked_and_confined_to_one_run(self):
         self.assertIn("name: release-notices\n          path: THIRD-PARTY-NOTICES.txt", JOBS["metadata"])
-        for source in (JOBS["metadata"], NOTICES):
+        for source in (JOBS["metadata"], NOTICES, NOTICES_CHECK):
             self.assertIn("uses: taiki-e/install-action@", source)
             self.assertIn("tool: cargo-about@0.9.2\n", source)
             self.assertIn("fallback: none\n", source)

@@ -513,21 +513,24 @@ impl SheprdWindow {
                             },
                             fold: None,
                             grouped: show_header,
-                            badge: RowBadge::with_shared(
-                                workspace_badge_with_saved_pr(
-                                    workspace,
-                                    pr_view.as_ref().map(|view| (&self.menu.pr_cache, view)),
-                                    saved_pr,
-                                    (
-                                        (host.index == 0).then_some(&self.git),
-                                        self.config.sidebar_style.change_counts,
-                                        self.uncommitted_source(host.index, cx).as_ref(),
+                            badge: RowBadge::with_overdue(
+                                RowBadge::with_shared(
+                                    workspace_badge_with_saved_pr(
+                                        workspace,
+                                        pr_view.as_ref().map(|view| (&self.menu.pr_cache, view)),
+                                        saved_pr,
+                                        (
+                                            (host.index == 0).then_some(&self.git),
+                                            self.config.sidebar_style.change_counts,
+                                            self.uncommitted_source(host.index, cx).as_ref(),
+                                        ),
+                                        (&self.teleport_marks, &endpoint.id),
+                                        (note, muted),
+                                        theme,
                                     ),
-                                    (&self.teleport_marks, &endpoint.id),
-                                    (note, muted),
-                                    theme,
+                                    SharedMark::of(&host.sharing, 0, item.ws_index),
                                 ),
-                                SharedMark::of(&host.sharing, 0, item.ws_index),
+                                host.sessions.overdue.get(&id).cloned(),
                             ),
                             removing: removing_row,
                             closed: closed_project,

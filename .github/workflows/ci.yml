@@ -306,11 +306,6 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 scripts/tests/test_remote_work.py
-      # Settings > Skills runs this worker locally and over SSH.
-      - name: Test skill copy worker
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 scripts/tests/test_skills.py
       - name: Test share viewer Markdown and Luau runtime
         run: node --test scripts/test-share-viewer-markdown.mjs scripts/test-share-viewer-luau.mjs scripts/test-share-viewer-tools.mjs
 
@@ -475,14 +470,17 @@ jobs:
           } >> "$GITHUB_ENV"
       # sheprd-gpui's lib test target alone takes 13-14 GB to compile. A change
       # to a crate most others use, such as sheprd-chat-protocol, rebuilds them
-      # beside it, which overran the self-hosted Linux VMs (8 GB and 8 GB swap)
-      # until the runner was shut down mid-build, in Clippy as in the tests, so
-      # this comes before both. A warm runner compiles little
-      # else, so one job at a time costs little there.
-      # The x86_64 VMs have 16 GB and build in parallel.
-      - name: Limit build jobs on self-hosted ARM64 Linux
-        if: runner.environment == 'self-hosted' && runner.os == 'Linux' && runner.arch == 'ARM64'
-        run: echo "CARGO_BUILD_JOBS=1" >> "$GITHUB_ENV"
+      # beside it, which overran 8 GB Linux VMs (8 GB RAM + 8 GB swap) until
+      # the runner was shut down mid-build. Drop to one job only on small-memory
+      # self-hosted Linux VMs (< 12 GiB RAM); the 16-18 GB x86_64 and ARM64 VMs
+      # keep CARGO_BUILD_JOBS=2 above.
+      - name: Limit build jobs on small self-hosted Linux VMs
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux'
+        run: |
+          mem_kb="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+          if [[ -n "$mem_kb" ]] && (( mem_kb < 12 * 1024 * 1024 )); then
+            echo "CARGO_BUILD_JOBS=1" >> "$GITHUB_ENV"
+          fi
       # Only a release builds the static host binaries, so check before merge
       # that nothing they depend on needs the C++ compiler musl lacks.
       - name: Check the static host builds' dependencies

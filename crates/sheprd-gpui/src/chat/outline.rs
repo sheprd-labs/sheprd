@@ -92,13 +92,18 @@ impl Outline {
     /// History pages carry entries without brief metadata. Keep the authorship
     /// already reported for those entries by the saved outline.
     pub(super) fn loaded(&self, transcript: &Transcript, entries: &[Entry]) -> Vec<OutlineTurn> {
-        outline::turns_with_briefs(entries, |id, _| {
-            transcript.brief(id).is_some()
-                || self
-                    .turns
-                    .get(&id)
-                    .is_some_and(|turn| turn.personal == Some(false))
-        })
+        outline::turns_with_briefs(entries, |id, _| self.non_personal(transcript, id))
+    }
+
+    pub(super) fn non_personal(&self, transcript: &Transcript, id: EntryId) -> bool {
+        transcript
+            .agent_prompts_through
+            .is_some_and(|last| id <= last)
+            || transcript.brief(id).is_some()
+            || self
+                .turns
+                .get(&id)
+                .is_some_and(|turn| turn.personal == Some(false))
     }
 
     /// The transcript is about to lose those before `before`: their prompts stay.

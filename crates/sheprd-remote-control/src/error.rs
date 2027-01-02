@@ -41,6 +41,8 @@ pub enum Error {
     #[cfg(feature = "server")]
     #[error(transparent)]
     Sharing(#[from] crate::sharing::Error),
+    #[error(transparent)]
+    Skills(#[from] crate::skills::Error),
     #[cfg(feature = "server")]
     #[error(transparent)]
     Tls(#[from] crate::tls::Error),

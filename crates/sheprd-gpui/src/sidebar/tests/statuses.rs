@@ -267,3 +267,40 @@ fn child_gutter_lines_land_on_whole_device_pixels() {
         }
     }
 }
+
+#[test]
+fn long_running_indicator_uses_red_and_reserves_overdue_pill_width() {
+    use crate::sidebar::{
+        ChatMark,
+        layout::SidebarMetrics,
+        row::{RowBadge, overdue_pill_height},
+    };
+    let theme = Theme::default();
+    let red = theme.ink(theme.palette[1]);
+    let indicators = Indicators::new(None, StatusIcons::Braille, false, false, &theme)
+        .marked(Some(ChatMark::LongRunning));
+    assert_eq!(
+        indicators.mark_color(
+            ChatMark::LongRunning,
+            indicators.color(AgentStatus::Working)
+        ),
+        red
+    );
+    assert_eq!(indicators.word_color(AgentStatus::Working), red);
+
+    let mut font = crate::config::Config::default().sidebar;
+    let metrics = SidebarMetrics::for_mode(crate::config::LayoutMode::default());
+    let badge = RowBadge::with_overdue(None, Some("3h 56m".into())).unwrap();
+    assert_eq!(badge.overdue.as_deref(), Some("3h 56m"));
+    assert!(badge.first_width(&font, &metrics) > 0.);
+    // Pill height stays within the sidebar line height even at small font sizes.
+    for size in [8., 9., 10., 12., 14.] {
+        font.size = size;
+        let line = super::super::line_height(&font);
+        let pill = overdue_pill_height(&font);
+        assert!(
+            pill > 0. && pill <= line,
+            "font {size}: pill {pill} exceeds line height {line}"
+        );
+    }
+}

@@ -724,6 +724,10 @@ when cargo-about resolves a standard SPDX license. No report is written until
 resolution and collection succeed; existing reports are refused to prevent stale
 reuse. Neither Cargo.lock nor dependency versions are updated by this command.
 
+Pull requests that change dependencies or either license list run the same
+command in the Supply chain workflow's **Release license notices** job. Passing
+`cargo deny check` is not enough: `deny.toml` is broader than `about.toml`.
+
 All package interfaces require a nonempty report. macOS includes it in
 `Contents/Resources/THIRD-PARTY-NOTICES.txt`; Linux includes it in
 `share/licenses/herdr-gpui/THIRD-PARTY-NOTICES.txt`; Windows includes it in

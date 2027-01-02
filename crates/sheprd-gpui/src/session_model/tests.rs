@@ -119,7 +119,7 @@ fn a_host_lists_herdr_1_then_core_workspaces() {
         core: Some(core),
         core_answers: true,
         herdr_1: Some(herdr_1),
-        marks: Default::default(),
+        ..Sessions::default()
     };
     let ids: Vec<_> = sessions.workspaces().map(|w| w.id.as_str()).collect();
     assert_eq!(ids, ["w0", "w1", "herdr-2"]);
@@ -142,7 +142,7 @@ fn each_session_names_its_keeper() {
         core: Some(Arc::new(Session::default())),
         core_answers: false,
         herdr_1: Some(Arc::new(of_snapshot(&snapshot(1)))),
-        marks: Default::default(),
+        ..Sessions::default()
     };
     let keepers: Vec<_> = sessions.keyed().map(|(keeper, _)| keeper).collect();
     assert_eq!(keepers, [Keeper::Herdr1, Keeper::App]);
@@ -171,7 +171,7 @@ fn core_agents_in_herdr_1_workspaces_bring_their_checkouts() {
         core: Some(alone.clone()),
         core_answers: true,
         herdr_1: Some(herdr_1.clone()),
-        marks: Default::default(),
+        ..Sessions::default()
     };
     let same = core_with_checkouts(&sessions).unwrap();
     assert!(Arc::ptr_eq(&same, &alone), "nothing missing, nothing built");
@@ -184,7 +184,7 @@ fn core_agents_in_herdr_1_workspaces_bring_their_checkouts() {
         })),
         core_answers: true,
         herdr_1: Some(herdr_1),
-        marks: Default::default(),
+        ..Sessions::default()
     };
     let joined = core_with_checkouts(&sessions).unwrap();
     let ids: Vec<_> = joined.workspaces.iter().map(|w| w.id.as_str()).collect();
@@ -217,8 +217,8 @@ fn merged_sessions_list_herdr_1_then_the_core() {
         order: Default::default(),
         core: Some(core),
         herdr_1: Some(herdr_1),
-        marks: Default::default(),
         core_answers: true,
+        ..Sessions::default()
     };
     let merged = both.merged();
     let ids: Vec<_> = merged.workspaces.iter().map(|w| w.id.as_str()).collect();
@@ -257,8 +257,11 @@ fn the_head_of_a_folded_group_draws_no_mark_of_its_own() {
     let failed = crate::sidebar::ChatMark::Failed;
     let sessions = Sessions {
         marks: HashMap::from([(head.id.clone(), failed)]),
+        overdue: HashMap::from([(head.id.clone(), "3h 56m".into())]),
         ..Sessions::default()
     };
     assert_eq!(sessions.mark(head, false), Some(failed));
     assert_eq!(sessions.mark(head, true), None);
+    assert_eq!(sessions.overdue(head, false), Some("3h 56m"));
+    assert_eq!(sessions.overdue(head, true), None);
 }

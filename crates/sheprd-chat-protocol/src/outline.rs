@@ -145,7 +145,7 @@ pub fn turns_with_briefs<'a>(
             }
             EntryKind::Agent { text } => {
                 if let Some(turn) = turns.last_mut().filter(|turn| turn.summary.is_empty()) {
-                    turn.summary = line(text, SUMMARY);
+                    turn.summary = line(crate::reaction::split(text).1, SUMMARY);
                 }
             }
             _ => {}
