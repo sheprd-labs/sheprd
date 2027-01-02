@@ -78,6 +78,7 @@ import org.sheprd.model.NewSources
 import org.sheprd.model.NewWorkspaceRequest
 import org.sheprd.model.PairingLink
 import org.sheprd.model.PaneKey
+import org.sheprd.model.ParentJump
 import org.sheprd.model.PrivateNotePins
 import org.sheprd.model.RailPickBook
 import org.sheprd.model.RailPicks
@@ -1703,7 +1704,7 @@ class FleetController(
         _state.update { it.copy(notice = "Cache cleared") }
     }
 
-    internal var responseJump: Pair<PaneKey, Long>? = null
+    internal var parentJump: ParentJump? = null
 
     internal suspend fun sessionFor(device: String): Pair<RemoteClient, String> {
         cachedSessions[device]?.let { return it }

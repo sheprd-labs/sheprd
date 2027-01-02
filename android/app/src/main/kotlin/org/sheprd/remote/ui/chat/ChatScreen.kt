@@ -431,7 +431,10 @@ fun ChatScreen(
         if (prefix.isEmpty() && archive.isEmpty()) live else archive + prefix + live
     }
     val openedRuns = remember(key) { mutableStateOf(emptySet<Long>()) }
-    val flatItems = rememberChatRows(fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id, headerCount, openedRuns, transcript?.roles, transcript?.notesForDisplay.orEmpty())
+    val flatItems = rememberChatRows(
+        fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id,
+        headerCount, openedRuns, transcript?.session, transcript?.roles, transcript?.notesForDisplay.orEmpty(),
+    )
 
     // Components whose message went stop; "prompts only" hides them without ending them.
     LaunchedEffect(flatItems, transcript?.entries?.isEmpty()) {
@@ -648,7 +651,10 @@ fun ChatScreen(
                                         } else {
                                             { fork(promptFork(key.pane, session, row.turnId)) }
                                         }
-                                        ChatPrompt(row.text, onFork = onFork)
+                                        val onEdit: (() -> Unit)? = if (onFork != null && session != null && transcript.brief(row.turnId) == null) {
+                                            { fork(org.sheprd.model.ContinueRequest("edit_prompt", pane = key.pane, session = session, through = row.turnId)) }
+                                        } else null
+                                        ChatPrompt(row.text, onFork = onFork, onEdit = onEdit)
                                         row.role?.role?.takeIf { row.answered }?.let { RoleByline(it, transcript.agent) }
                                     }
 
