@@ -448,6 +448,8 @@ impl SheprdWindow {
                         || !transcript.pull_requests.is_empty()
                         || own_pull.is_some();
                     let stamp = chat_rail::PaneStamp {
+                        binding: chat.activity_binding(),
+                        stop_revision: chat.session.stop_revision(),
                         changes: chat.session.changes(),
                         changed_len: chat.prepared.changed().len(),
                         tick_sec: if needs_second_tick { now_ms / 1000 } else { 0 },
@@ -468,10 +470,28 @@ impl SheprdWindow {
         }
         let polled = self.mods.chat_rail.poll();
         changed |= polled.changed;
-        for (pane_id, effect) in polled.effects {
+        for (pane_id, binding, effect) in polled.effects {
+            if matches!(effect, chat_rail::RailEffect::ChatStop(_))
+                && !self.rail_stop_is_current(&pane_id, binding)
+            {
+                continue;
+            }
             self.run_chat_rail_effect(Some(&pane_id), effect, window, cx);
         }
         changed
+    }
+
+    fn rail_stop_is_current(
+        &self,
+        pane: &str,
+        binding: Option<crate::chat::chats::ActivityBinding>,
+    ) -> bool {
+        binding.is_some()
+            && self
+                .chats
+                .pane(pane)
+                .and_then(|chat| chat.activity_binding())
+                == binding
     }
 
     pub(crate) fn send_to_chat_rail(
@@ -492,11 +512,10 @@ impl SheprdWindow {
         cx: &mut gpui::Context<Self>,
     ) {
         let allowed = self.chats.pane(pane_id).is_some_and(|chat| {
-            let transcript = chat.session.transcript();
-            !transcript.read_only
-                && transcript.activities.iter().any(|activity| {
-                    activity.call_id == call_id && activity.is_running() && activity.stoppable
-                })
+            chat.session
+                .transcript()
+                .activity(call_id)
+                .is_some_and(|activity| chat.can_stop_activity(activity))
         });
         if allowed {
             self.chat_send(

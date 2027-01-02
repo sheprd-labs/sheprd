@@ -269,3 +269,48 @@ fn plan_only_provider_without_hour_shows_pace_or_collecting_placeholder() {
     let quiet_line = line(&quiet);
     assert_eq!(quiet_line.parts, vec!["collecting plan usage"]);
 }
+
+#[test]
+fn moltis_reports_only_observed_turn_and_context_without_plan_or_prices() {
+    use sheprd_chat_protocol::{Entry, EntryId, EntryKind, TurnSummary, Usage};
+    let mut t = Transcript::new("Moltis");
+    let line = |t: &Transcript| {
+        let line = super::moltis_line(t)?;
+        assert!(line.pace.is_none());
+        assert!(line.hint.iter().all(|s| !s.contains(['$', '%'])));
+        Some(line.parts.join(" · ").replace(['\u{2068}', '\u{2069}'], ""))
+    };
+    assert_eq!(line(&t), None);
+    let turn = |id, tokens| Entry {
+        id: EntryId(id),
+        kind: EntryKind::Turn(TurnSummary {
+            duration_ms: 20,
+            ended_ms: None,
+            end: Default::default(),
+            model: None,
+            patch: None,
+            tokens,
+        }),
+    };
+    t.entries.push(turn(
+        1,
+        Some(sheprd_chat_protocol::Tokens {
+            input: 300,
+            output: 150,
+            total: 450,
+            ..Default::default()
+        }),
+    ));
+    assert_eq!(line(&t).unwrap(), "450 tokens last turn");
+    t.usage = Some(Usage {
+        used: 2100,
+        size: 32000,
+        cost: None,
+    });
+    assert_eq!(line(&t).unwrap(), "450 tokens last turn · 6% context used");
+    // No carryover of an older turn's count if a provider omits the latest.
+    t.entries.push(turn(2, None));
+    assert_eq!(line(&t).unwrap(), "6% context used");
+    t.usage.as_mut().unwrap().size = 0;
+    assert_eq!(line(&t), None);
+}

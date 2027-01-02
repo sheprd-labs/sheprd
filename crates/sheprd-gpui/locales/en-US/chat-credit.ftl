@@ -4,6 +4,10 @@
 chat-credit-per-prompt = { $amount }/prompt
 chat-credit-chat = { $amount } this chat
 chat-credit-hour = { $amount } last hour
+chat-credit-turn-tokens = { $amount } tokens last turn
+chat-credit-context = { $percent }% context used
+chat-credit-hint-turn-tokens = Last turn used { $input } input tokens and { $output } output tokens.
+chat-credit-hint-context = The current context uses { $used } of { $size } tokens.
 chat-credit-unsupported = usage: provider not supported
 chat-credit-plan-collecting = collecting plan usage
 # The bars of the last 24 hours beside the credit line: the day's total, and

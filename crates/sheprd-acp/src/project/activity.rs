@@ -147,11 +147,11 @@ pub(crate) fn record(
     let running = report.state == ActivityState::Running;
     let activity = Activity {
         call_id: call_id.to_owned(),
-        detail: report
-            .detail
-            .as_deref()
-            .map(clip)
-            .or_else(|| known.and_then(|known| known.detail.clone())),
+        detail: report.detail.as_deref().map(clip).or_else(|| {
+            known
+                .filter(|_| running)
+                .and_then(|known| known.detail.clone())
+        }),
         finished_ms: (!running).then_some(now),
         hidden_steps: known
             .filter(|_| running)
@@ -212,6 +212,7 @@ pub(crate) fn kill_all(transcript: &Transcript, now: u64) -> Vec<Change> {
         .filter(|activity| activity.is_running())
         .map(|activity| Change::Activity {
             activity: Activity {
+                detail: None,
                 finished_ms: Some(now),
                 hidden_steps: Vec::new(),
                 state: ActivityState::Killed,

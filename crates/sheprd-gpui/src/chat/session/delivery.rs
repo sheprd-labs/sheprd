@@ -13,6 +13,27 @@ use sheprd_chat_protocol::{ClientMessage, Command, CommandId, Rejection};
 pub(super) const SENDS: u8 = 2;
 
 impl Session {
+    /// Refresh the mod snapshot without invalidating the transcript cache.
+    pub(crate) fn stop_revision(&self) -> u64 {
+        self.stop_revision
+    }
+
+    pub(crate) fn stopping(&self, call: &str) -> bool {
+        self.stopping.contains_key(call)
+    }
+
+    pub(super) fn refresh_stops(&mut self, previous: Option<uuid::Uuid>) {
+        if self.since().map(|cursor| cursor.epoch) != previous {
+            self.stopping.clear();
+            return;
+        }
+        self.stopping.retain(|call, _| {
+            self.transcript
+                .activity(call)
+                .is_some_and(|a| a.is_running())
+        });
+    }
+
     /// Only unbound commands can wait for reconnect. A writer
     /// that refused it must never deliver it after we report a failed send.
     pub(in crate::chat) fn submit_to(
@@ -25,7 +46,17 @@ impl Session {
             return Err(Error::NotAttached);
         };
         match send(message) {
-            Ok(()) => Ok(id),
+            Ok(()) => {
+                if let Some(Pending {
+                    command: Command::StopActivity { call_id },
+                    ..
+                }) = self.pending.last()
+                {
+                    self.stopping.insert(call_id.clone(), id);
+                    self.stop_revision += 1;
+                }
+                Ok(id)
+            }
             Err(Error::NotAttached) if self.pending.last().is_some_and(|p| !p.bound) => Ok(id),
             Err(error) => {
                 self.pending.retain(|pending| pending.id != id);
@@ -42,7 +73,10 @@ impl Session {
         if self.pending.len() >= MAX_PENDING {
             return Err(Error::Busy);
         }
-        let bound = crate::chat::models::is_moltis(&self.transcript);
+        // An activity ID is meaningful only on the connection where it
+        // was shown. Never replay a Stop into another session.
+        let stop = matches!(command, Command::StopActivity { .. });
+        let bound = stop || crate::chat::models::is_moltis(&self.transcript);
         if bound && (!self.live() || !self.catch_up.current()) {
             return Err(Error::NotAttached);
         }

@@ -1,21 +1,22 @@
 //! Native test screenshots, only on a disposable Xvfb display.
 
+use anyhow::{Context, ensure};
+
 // Linux's X11 backend has no render_to_image implementation. Read only
 // our own window on the explicitly supplied throwaway display.
-#[allow(clippy::unwrap_used)]
-pub(crate) fn capture(title: &str, target: std::path::PathBuf) {
+pub(crate) fn capture(title: &str, target: std::path::PathBuf) -> anyhow::Result<()> {
     let info = sheprd_client::new_command("xwininfo")
         .args(["-name", title])
         .output()
-        .unwrap();
-    assert!(info.status.success());
-    let line = String::from_utf8(info.stdout).unwrap();
+        .context("run xwininfo")?;
+    ensure!(info.status.success(), "xwininfo could not find {title}");
+    let line = std::str::from_utf8(&info.stdout).context("read xwininfo output")?;
     let id = line
         .split_whitespace()
-        .find(|w| w.starts_with("0x"))
-        .unwrap();
-    let id = u32::from_str_radix(&id[2..], 16).unwrap();
-    assert_ne!(id, 0);
+        .find_map(|word| word.strip_prefix("0x"))
+        .context("missing X11 window ID")?;
+    let id = u32::from_str_radix(id, 16).context("invalid X11 window ID")?;
+    ensure!(id != 0, "refusing to capture the entire display");
     let status = sheprd_client::new_command("ffmpeg")
         .args([
             "-v",
@@ -28,13 +29,14 @@ pub(crate) fn capture(title: &str, target: std::path::PathBuf) {
             "-window_id",
             &id.to_string(),
             "-i",
-            &std::env::var("DISPLAY").unwrap(),
+            &std::env::var("DISPLAY").context("missing Xvfb display")?,
             "-frames:v",
             "1",
             "-y",
         ])
         .arg(target)
         .status()
-        .unwrap();
-    assert!(status.success());
+        .context("run ffmpeg")?;
+    ensure!(status.success(), "ffmpeg exited with {status}");
+    Ok(())
 }

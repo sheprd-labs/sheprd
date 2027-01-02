@@ -152,6 +152,22 @@ impl SheprdWindow {
         self.chat_rail_shown(chat, fits(bounds))
     }
 
+    // Custom rails can render arbitrary content, so only native Context
+    // sections can guarantee access to every running activity.
+    pub(super) fn chat_rail_shows_activity(&self, chat: &ChatPane) -> bool {
+        if self.chat_rail_uses_luau()
+            || chat.rail_state.tabs.front != crate::chat::rail_tabs::Front::Context
+        {
+            return false;
+        }
+        let hidden = &self.chat_rail_hidden;
+        hidden.is_empty()
+            || chat.session.transcript().activities.iter().all(|item| {
+                !item.is_running()
+                    || !is_hidden(hidden, section_key(activity::section_for(item.kind)))
+            })
+    }
+
     fn chat_rail_shown(&self, chat: &ChatPane, fits: bool) -> bool {
         fits && chat.rail && (chat.rail_state.pinned_open || self.chat_rail_has_view(chat))
     }

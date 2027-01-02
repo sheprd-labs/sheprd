@@ -333,6 +333,7 @@ impl SheprdWindow {
     ) -> AnyElement {
         let bounds = place.bounds();
         let rail_shows = self.chat_rail_shows(chat, bounds);
+        let activity_visible = rail_shows && self.chat_rail_shows_activity(chat);
         let theme = &self.theme;
         let pane_id = chat.target.pane_id.clone();
         chat.text_geometry.begin_frame();
@@ -353,7 +354,8 @@ impl SheprdWindow {
         let home = chat.shows_home();
         let docking = chat.home_progress(cx);
         let listed = !(chat.session.synced() && chat.session.transcript().entries.is_empty());
-        let (activity, typing) = self.render_chat_working(chat, rail_shows, listed && !home, cx);
+        let (activity, typing) =
+            self.render_chat_working(chat, activity_visible, listed && !home, cx);
         let entries = if home {
             self.chat_home_heading().into_any_element()
         } else if !listed {
@@ -576,7 +578,7 @@ impl SheprdWindow {
                                     .map(|content| self.chat_column(content)),
                             )
                             .children(
-                                self.render_chat_running_table(chat, rail_shows)
+                                self.render_chat_running_table(chat, activity_visible, cx)
                                     .map(|content| self.chat_column(content)),
                             )
                             .children(

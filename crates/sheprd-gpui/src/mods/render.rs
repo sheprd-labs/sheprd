@@ -494,12 +494,8 @@ impl Painter<'_> {
                     }));
                 }
                 if !disabled {
-                    let (name, pane, component, action) = (
-                        self.name.to_owned(),
-                        self.pane.map(str::to_owned),
-                        self.component,
-                        button.action.clone(),
-                    );
+                    let origin = self.origin();
+                    let action = button.action.clone();
                     element = self
                         .stop(element)
                         .cursor_pointer()
@@ -510,8 +506,7 @@ impl Painter<'_> {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            let target = (name.as_str(), pane.as_deref(), component);
-                            this.painted_action(target, &action, window, cx);
+                            origin.invoke(this, &action, window, cx);
                         }));
                 }
                 let Some(line) = shell else {
@@ -576,12 +571,8 @@ impl Painter<'_> {
                 .into_any_element()
             }
             Node::Toggle(toggle) => {
-                let (name, pane, component, msg) = (
-                    self.name.to_owned(),
-                    self.pane.map(str::to_owned),
-                    self.component,
-                    toggle.msg.clone(),
-                );
+                let origin = self.origin();
+                let msg = toggle.msg.clone();
                 let on = toggle.on;
                 let track = if on { accent(theme) } else { rgb(theme.active) };
                 self.stop(
@@ -600,16 +591,8 @@ impl Painter<'_> {
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if let (Some(key), Some(pane_id)) = (component, pane.as_deref()) {
-                        this.send_to_component(pane_id, key, msg.clone(), cx);
-                    } else if name == CHAT_RAIL_TARGET
-                        && let Some(pane_id) = pane.as_deref()
-                    {
-                        this.send_to_chat_rail(pane_id, msg.clone(), cx);
-                    } else {
-                        this.send_to_mod(&name, msg.clone(), cx);
-                    }
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    origin.send(this, msg.clone(), window, cx);
                 }))
                 .child(
                     div()
@@ -715,17 +698,14 @@ impl Painter<'_> {
         let Some(action) = container.action.clone() else {
             return base.into_any_element();
         };
-        let name = self.name.to_owned();
-        let pane = self.pane.map(str::to_owned);
-        let component = self.component;
+        let origin = self.origin();
         let element_id = container
             .id
             .clone()
             .unwrap_or_else(|| format!("{id}-action"));
         let invoke =
             move |this: &mut SheprdWindow, window: &mut Window, cx: &mut Context<SheprdWindow>| {
-                let target = (name.as_str(), pane.as_deref(), component);
-                this.painted_action(target, &action, window, cx);
+                origin.invoke(this, &action, window, cx);
             };
         let mut interactive = self.stop(base.id(SharedString::from(element_id)));
         if let Some(expanded) = container.expanded {

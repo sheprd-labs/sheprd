@@ -136,7 +136,8 @@ fn isolated_models_window() {
                         let target = dir.join(format!("{tab}-{name}.png"));
                         cx.background_executor()
                             .spawn(async move { crate::test_capture::capture("Models", target) })
-                            .await;
+                            .await
+                            .unwrap();
                     }
                 }
                 cx.update(|cx| cx.quit());
