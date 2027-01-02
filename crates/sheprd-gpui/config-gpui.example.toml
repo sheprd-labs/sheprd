@@ -1104,7 +1104,7 @@ usage_suggestions = true
 # cloud_providers = true
 # cloud_daytona = true
 #
-# Offer Lumen in new chats.
+# Offer Lumen in new chats and show its Models settings on this desktop.
 # Requires a sheprd-acp build with Lumen support on the chat host.
 # lumen = false
 #

@@ -36,6 +36,7 @@ pub(crate) use pages::fleet::{Pending as FleetPending, open as open_fleet};
 pub(crate) use pages::machines::{
     Deletion as MachineDeletion, offer_new as offer_new_machine, open as open_machines,
 };
+pub(crate) use pages::models::open as open_models;
 pub(crate) use pages::remote_control::{offer_linked_relay, open as open_remote};
 pub(crate) use pages::roles::open as open_roles;
 pub(crate) use pages::server_deploy::open as open_server_deploy;
@@ -142,6 +143,7 @@ struct SettingsWindow {
     px0: controls::px0::Px0Settings,
     chat_env: controls::chat_env::ChatEnvSettings,
     chat_agents: pages::chat::ChatAgentsState,
+    models: pages::models::Page,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     machines: pages::machines::MachinesPage,
     remote: pages::remote_control::RemoteSettings,
@@ -345,6 +347,7 @@ impl SettingsWindow {
             px0: Default::default(),
             chat_env: Default::default(),
             chat_agents: Default::default(),
+            models: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             machines: Default::default(),
             remote: Default::default(),
@@ -473,6 +476,12 @@ impl SettingsWindow {
 
     fn source_changed(&mut self, source: Entity<SheprdWindow>, cx: &mut Context<Self>) {
         self.sync_places(cx);
+        if self.section == Section::Models {
+            if self.host.is_some() {
+                self.sync_models_host(cx);
+            }
+            self.sync_models_inventory(&source, cx);
+        }
         let missing = Self::missing_hosts(source.read(cx), cx);
         if self.missing_hosts != missing {
             self.missing_hosts = missing;
@@ -522,6 +531,9 @@ impl SettingsWindow {
         let Some(owner) = source.upgrade() else {
             return;
         };
+        if self.section == Section::Models && self.host.is_some() {
+            self.close_models(cx);
+        }
         self._source = Some(cx.observe(&owner, Self::source_changed));
         self.lagging_host = Self::lagging_host(owner.read(cx));
         self.missing_hosts = Self::missing_hosts(owner.read(cx), cx);
@@ -603,6 +615,9 @@ impl SettingsWindow {
             self.finish_code_edit(false, cx);
         }
         self.dropdown = None;
+        if self.section == Section::Models {
+            self.close_models(cx);
+        }
         if !self.theme_dirty()
             && self.layout_intent.is_none()
             && !self.sidebar_dirty()

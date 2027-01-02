@@ -88,7 +88,7 @@ pub(super) struct HostSettings {
     /// The window's own font: pages show the host's, which this computer may
     /// not have.
     ui: FontConfig,
-    /// Lumen availability belongs to this desktop, even while editing a host.
+    /// The Models page belongs to this desktop, even while editing a host.
     lumen: bool,
     /// A change is on its way to the host.
     pushing: bool,
@@ -153,7 +153,8 @@ const HERE_ONLY: &[&str] = &[
 ];
 
 impl Section {
-    /// Pages for a host's mirrored settings.
+    /// Pages for a host's mirrored settings or an explicitly authorized
+    /// host service. Models requests never go through the mirror.
     pub(super) const fn for_hosts(self) -> bool {
         matches!(
             self,
@@ -165,6 +166,7 @@ impl Section {
                 | Self::StatusBar
                 | Self::Indicators
                 | Self::Chat
+                | Self::Models
                 | Self::Notifications
                 | Self::Sound
                 | Self::Labs
@@ -194,13 +196,20 @@ impl SettingsWindow {
     }
 
     pub(super) fn offers(&self, section: Section) -> bool {
+        if section == Section::Models {
+            return self
+                .host
+                .as_ref()
+                .map_or(self.config.features.lumen, |host| host.lumen);
+        }
         self.host.is_none() || section.for_hosts()
     }
 
-    pub(super) fn offers_lumen(&self) -> bool {
-        self.host
-            .as_ref()
-            .map_or(self.config.features.lumen, |host| host.lumen)
+    pub(super) fn close_hidden_models(&mut self, cx: &mut Context<Self>) {
+        if self.section == Section::Models && !self.offers(Section::Models) {
+            self.close_models(cx);
+            self.section = Section::Chat;
+        }
     }
 
     pub(super) fn offers_row(&self, id: &str) -> bool {
@@ -367,6 +376,7 @@ impl SettingsWindow {
         if let Some(host) = &mut self.host {
             host.ui = font;
             host.lumen = appearance.config.features.lumen;
+            self.close_hidden_models(cx);
         }
         self.theme = theme;
         self.sync_appearance(cx);
@@ -625,7 +635,11 @@ impl SettingsWindow {
                 .text_size(px(11.))
                 .line_height(px(15.))
                 .text_color(rgb(self.theme.subtext()))
-                .child(fl!("settings-place-note")),
+                .child(if self.section == Section::Models {
+                    fl!("settings-models-place-note")
+                } else {
+                    fl!("settings-place-note")
+                }),
         )
     }
 

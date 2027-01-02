@@ -1,6 +1,6 @@
 //! Model choices belong to the chat worker. A settings snapshot is never a
 //! replacement for that worker's pinned model or permission to send a draft.
-use super::{ChatPane, SheprdWindow, is_moltis};
+use super::{ChatPane, Route, SheprdWindow, is_moltis};
 use crate::{chat::chats::Menu, i18n::fl};
 use gpui::Context;
 use sheprd_chat_protocol::{
@@ -101,6 +101,32 @@ impl SheprdWindow {
         }
         if pane.choose_model(id, choice) {
             self.toggle_chat_menu(&target.pane_id, Menu::Setting(id.clone()), window, cx);
+        }
+    }
+
+    pub(crate) fn models_changed(
+        &mut self,
+        ssh: Option<&str>,
+        saved: &Snapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if saved.profile != "sheprd" {
+            return;
+        }
+        let now = Instant::now();
+        let mut changed = false;
+        for chat in self.chats.all_panes_mut() {
+            let matches = match &chat.target.route {
+                Route::Local => ssh.is_none(),
+                Route::Ssh(target) => Some(target.as_str()) == ssh,
+                Route::Remote(_) => false,
+            };
+            if matches && chat.request_models(Some(saved), now) {
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
         }
     }
 }

@@ -8,16 +8,18 @@ use sheprd_chat_protocol::Agent;
 use std::sync::{Arc, Mutex};
 
 #[gpui::test]
-fn lumen_follows_labs_without_hiding_text_shortcuts(cx: &mut TestAppContext) {
+fn lumen_and_models_follow_labs_without_hiding_text_shortcuts(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(skill_fixture);
     cx.simulate_resize(size(px(1050.), px(5200.)));
     for lumen in [false, true, false] {
         view.update(cx, |view, cx| {
             view.section = Section::Chat;
             view.config.features.lumen = lumen;
+            assert_eq!(view.offers(Section::Models), lumen);
             cx.notify();
         });
         cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
+        assert_eq!(cx.debug_bounds("chat-drill-models").is_some(), lumen);
         assert_eq!(cx.debug_bounds("chat-agents-lumen").is_some(), lumen);
         assert!(cx.debug_bounds("chat-drill-text-shortcuts").is_some());
     }

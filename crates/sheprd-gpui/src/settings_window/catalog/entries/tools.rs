@@ -4,6 +4,12 @@ use super::super::{Availability, Entry, Section, entry};
 
 pub(super) const TOOLS: &[Entry] = &[
     entry(
+        Section::Models,
+        "models-host",
+        "settings-models-section",
+        "settings-models-lead",
+    ),
+    entry(
         Section::Chat,
         "chat-layout",
         "settings-chat-layout",

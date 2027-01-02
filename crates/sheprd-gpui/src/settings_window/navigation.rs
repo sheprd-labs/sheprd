@@ -623,7 +623,13 @@ impl SettingsWindow {
         if self.section == Section::RemoteControl {
             self.close_webhooks_how(cx);
         }
+        if self.section == Section::Models && section != Section::Models {
+            self.close_models(cx);
+        }
         self.section = section;
+        if section == Section::Models {
+            self.open_models(cx);
+        }
         #[cfg(feature = "mcp")]
         self.close_gateway_server(cx);
         // A page opened from search or elsewhere shows in a short list too.
