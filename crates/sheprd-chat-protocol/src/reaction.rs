@@ -182,9 +182,8 @@ fn completed_reply(entries: &[Entry]) -> Option<EntryId> {
     }
     for entry in entries {
         match &entry.kind {
-            EntryKind::Agent { text } => {
-                return has_body(text).then_some(entry.id);
-            }
+            // A separate closing message of suggestions shows nothing to react to.
+            EntryKind::Agent { text } if has_body(text) => return Some(entry.id),
             EntryKind::Turn(_) | EntryKind::User { .. } | EntryKind::Handoff(_) => return None,
             _ => {}
         }
@@ -392,7 +391,10 @@ mod tests {
             "::react 👍\n  ::next Go\n::next Wait",
         ] {
             t.entries[2] = reply(3, text);
+            assert_eq!(latest(&t), Some(EntryId(2)));
+            let visible = std::mem::replace(&mut t.entries[1], reply(2, text));
             assert_eq!(latest(&t), None);
+            t.entries[1] = visible;
         }
         for text in ["Done.\n::next Go", "```\n::next Go\n```"] {
             t.entries[2] = reply(3, text);

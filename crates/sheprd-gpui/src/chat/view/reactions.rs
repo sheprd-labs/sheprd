@@ -32,12 +32,13 @@ impl SheprdWindow {
         let origin = chat.target.origin(cx);
         // A pending reaction hides suggestions only until its acknowledgement.
         // The delivered prompt itself retires them, so rejection needs no undo.
-        chat.error = match chat.send(Command::React {
+        let command = Command::React {
             reaction,
             reply,
             cursor,
             origin,
-        }) {
+        };
+        chat.error = match crate::day_journal::send_chat(chat, command) {
             Ok(_) => {
                 chat.history
                     .push(reaction.prompt(), chat.session.transcript());

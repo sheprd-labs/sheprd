@@ -200,7 +200,10 @@ fn reactions_send_agreement_once_and_show_the_agents_badge(cx: &mut TestAppConte
     poll(&view, &program, cx);
     assert!(cx.debug_bounds("chat-reaction-3").is_none());
     let proceed = cx.debug_bounds("chat-react-proceed").unwrap();
-    cx.simulate_click(proceed.center(), gpui::Modifiers::default());
+    let recorded = crate::day_journal::tests::chat_actions(|| {
+        cx.simulate_click(proceed.center(), gpui::Modifiers::default());
+    });
+    assert_eq!(recorded, ["prompt"]);
     match read(&mut stream) {
         Some(ClientMessage::Command {
             command:
