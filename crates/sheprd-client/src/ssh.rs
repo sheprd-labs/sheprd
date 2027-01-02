@@ -185,6 +185,25 @@ fn parse_destination(output: &[u8]) -> Option<Destination> {
     })
 }
 
+/// A fresh strictly checked session can pin both the user and the host
+/// before the first sensitive byte is sent. Keep probes off the UI thread.
+pub(crate) fn checked_destination(
+    target: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Destination, Vec<String>, Vec<u8>)> {
+    validate_target(target)?;
+    let mut command = crate::environment::command("ssh");
+    command
+        .args(route::options(target))
+        .args(["-G", "--", target]);
+    let (status, config) = run(&mut command, RESOLVE_TIMEOUT, &cancelled)?;
+    if !status.success() {
+        return Err(crate::Error::RemoteCommand(status));
+    }
+    let (destination, keys) = host_key::checked_destination(target, &config, cancelled)?;
+    Ok((destination, keys, config))
+}
+
 /// Runs one noninteractive SSH command, keeping at most `PROBE_OUTPUT_LIMIT`
 /// bytes of stdout and never stderr, which can carry banners or secrets.
 /// It shares the host's quick-lane master when it can; waiting for one

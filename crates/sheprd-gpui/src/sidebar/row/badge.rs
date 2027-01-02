@@ -29,6 +29,9 @@ pub(in crate::sidebar) struct RowBadge {
     pub(in crate::sidebar) read_only: bool,
     /// The workspace shares its checkout with another one.
     pub(in crate::sidebar) shared: Option<super::shared_mark::SharedMark>,
+    /// Formatted elapsed duration while a turn in this workspace has run past
+    /// the long-running alert threshold.
+    pub(in crate::sidebar) overdue: Option<String>,
 }
 
 impl RowBadge {
@@ -38,13 +41,8 @@ impl RowBadge {
         self.pr.is_some() || self.counts.is_some() || self.dirty || self.teleported || self.noted
     }
 
-    /// `badge` with the read-only mark, made for it when the row had nothing
-    /// else to show.
-    pub(in crate::sidebar) fn with_read_only(badge: Option<Self>, read_only: bool) -> Option<Self> {
-        if !read_only {
-            return badge;
-        }
-        let mut badge = badge.unwrap_or(Self {
+    fn empty() -> Self {
+        Self {
             pr: None,
             counts: None,
             dirty: false,
@@ -53,7 +51,17 @@ impl RowBadge {
             muted: false,
             read_only: false,
             shared: None,
-        });
+            overdue: None,
+        }
+    }
+
+    /// `badge` with the read-only mark, made for it when the row had nothing
+    /// else to show.
+    pub(in crate::sidebar) fn with_read_only(badge: Option<Self>, read_only: bool) -> Option<Self> {
+        if !read_only {
+            return badge;
+        }
+        let mut badge = badge.unwrap_or_else(Self::empty);
         badge.read_only = true;
         Some(badge)
     }
@@ -67,17 +75,22 @@ impl RowBadge {
         let Some(shared) = shared else {
             return badge;
         };
-        let mut badge = badge.unwrap_or(Self {
-            pr: None,
-            counts: None,
-            dirty: false,
-            teleported: false,
-            noted: false,
-            muted: false,
-            read_only: false,
-            shared: None,
-        });
+        let mut badge = badge.unwrap_or_else(Self::empty);
         badge.shared = Some(shared);
+        Some(badge)
+    }
+
+    /// `badge` with the long-running turn duration pill, made for it when the
+    /// row had nothing else to show.
+    pub(in crate::sidebar) fn with_overdue(
+        badge: Option<Self>,
+        overdue: Option<String>,
+    ) -> Option<Self> {
+        let Some(overdue) = overdue else {
+            return badge;
+        };
+        let mut badge = badge.unwrap_or_else(Self::empty);
+        badge.overdue = Some(overdue);
         Some(badge)
     }
 
@@ -105,8 +118,7 @@ impl RowBadge {
                 teleported,
                 noted,
                 muted,
-                read_only: false,
-                shared: None,
+                ..Self::empty()
             },
         )
     }
@@ -166,7 +178,10 @@ impl RowBadge {
         .into_iter()
         .filter(|mark| *mark)
         .count();
-        pr + mark * marks as f32
+        let overdue = self.overdue.as_deref().map_or(0., |text| {
+            overdue_pill_width(text, font) + if pr > 0. { glyph } else { 0. }
+        });
+        pr + overdue + mark * marks as f32
     }
 
     /// Local counts take the dirty mark's place, in a chip of its hue under
@@ -211,6 +226,7 @@ impl RowBadge {
             muted,
             read_only,
             shared,
+            overdue,
         } = self;
         div()
             .debug_selector(|| format!("pr-{key}"))
@@ -262,6 +278,9 @@ impl RowBadge {
                             crate::icons::uncommitted(theme, (line_height(font) * 0.75).round())
                                 .debug_selector(|| format!("dirty-{key}")),
                         )
+                    })
+                    .when_some(overdue.as_deref(), |line, text| {
+                        line.child(overdue_pill(key, text, font, theme))
                     })
                     .when_some(pr.as_ref(), |line, badge| {
                         let label = div()
@@ -320,6 +339,50 @@ impl RowBadge {
                 )
             })
     }
+}
+
+/// Horizontal padding and border inside a sidebar overdue time pill.
+const OVERDUE_PILL_CHROME: f32 = 12.;
+
+/// Width of the inline red time pill shown for a long-running workspace turn.
+pub(in crate::sidebar) fn overdue_pill_width(text: &str, font: &FontConfig) -> f32 {
+    (glyph_width(font) * visible_chars(text) as f32).ceil() + OVERDUE_PILL_CHROME
+}
+
+/// Height of the inline overdue pill, kept inside `line_height(font)` even at
+/// the smallest sidebar font sizes (8–10px).
+pub(in crate::sidebar) fn overdue_pill_height(font: &FontConfig) -> f32 {
+    let line = line_height(font);
+    (line - 2.).max(line.min(8.))
+}
+
+/// Compact red-tinted time pill for a workspace whose active turn has run past
+/// the long-running alert threshold.
+pub(in crate::sidebar) fn overdue_pill(
+    key: &str,
+    text: &str,
+    font: &FontConfig,
+    theme: &Theme,
+) -> Div {
+    let red = theme.ink(theme.palette[1]);
+    let height = overdue_pill_height(font);
+    let text_size = (font.size * 0.85).round().clamp(6., (height - 2.).max(6.));
+    div()
+        .debug_selector(|| format!("overdue-{key}"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(5.))
+        .h(px(height))
+        .rounded_full()
+        .bg(rgb(red).opacity(0.12))
+        .border_1()
+        .border_color(rgb(red).opacity(0.30))
+        .text_size(px(text_size))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(red))
+        .child(label_text(text))
 }
 
 /// The lock mark for a workspace owned by the Herdr desktop app (read-only

@@ -190,6 +190,8 @@ data class Home(
         val github: GitHubRepository? = null,
     ) {
         val merged: Boolean get() = pullRequest?.tone == PullRequest.Tone.MERGED
+        val hasNonGreenPullRequest: Boolean
+            get() = pullRequest != null && pullRequest.tone != PullRequest.Tone.READY && !merged
 
         val asking: Boolean
             get() = chats.any { it.summary?.question != null } ||

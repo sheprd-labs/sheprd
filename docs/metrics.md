@@ -300,6 +300,7 @@ computer. `from_dialer` bytes go towards the computer. The two directions of
 | `relay_web_blocked_hosts` | gauge |  |  | Hosts whose web shares the operator turned off. |
 | `relay_web_certificate_hosts` | gauge |  |  | Distinct hosts that set a DNS-01 value in the last 7 days. |
 | `relay_buffer_refusals_total` | counter | `scope`: `address`, `block`, `total` | | QUIC admissions refused by the first exhausted buffer budget. A breakdown of `buffer_full` that excludes failed attempts to grow existing streams. |
+| `relay_buffer_refusals_by_stage_total` | counter | `scope` and `stage` (`connection`, `stream`, `dial`, `accept`) | | The same refusals grouped by the operation requesting buffer space. |
 | `relay_buffered_bytes` | gauge |  | bytes | Bytes reserved for QUIC peers' windows now: the most the relay may be holding for them, not what it holds. |
 | `relay_snapshots` | gauge |  |  | Static session snapshots held. |
 | `relay_snapshot_bytes` | gauge |  | bytes | Bytes held for static session snapshots and uploads under way. |
@@ -326,8 +327,12 @@ computer. `from_dialer` bytes go towards the computer. The two directions of
   `sum by (outcome) (rate(relay_webhooks_total[5m]))` with
   `sum by (reason) (rate(relay_refusals_total[5m]))`: `busy` beside
   `sessions_per_address` points to the address session cap. For `buffer_full`,
-  check `relay_buffer_refusals_total` by scope. A QUIC dial can run out of
-  buffer before it reaches the dial counter. A `queue_full` outcome means
+  check `relay_buffer_refusals_total` by scope. In
+  `relay_buffer_refusals_by_stage_total`, `connection` means the initial
+  QUIC windows, `stream` means a request before its header was read, and
+  `dial` means the dialer's session windows. All three precede the dial
+  counter. An `accept` refusal means the listener lacked room for the
+  incoming session. A retry can count again. A `queue_full` outcome means
   too many waited for one computer. Compare the
   reasons with each other, not their rate with the webhooks': a webhook that
   waits for room tries up to some 15 times, and each refused try counts in

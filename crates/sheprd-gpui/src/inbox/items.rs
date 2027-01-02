@@ -209,7 +209,7 @@ impl SheprdWindow {
 
 /// The part of the agent's last message that says where things stand: its
 /// start when it finished, its end when it goes on to ask.
-pub(super) fn last_said(transcript: &Transcript, finished: bool) -> Option<String> {
+pub(crate) fn last_said(transcript: &Transcript, finished: bool) -> Option<String> {
     let text = transcript
         .entries
         .iter()

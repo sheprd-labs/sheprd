@@ -11,6 +11,47 @@ import XCTest
 final class HomeListTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testNonGreenPRsFollowWorkspaceBadgesAndLimitUnreadActions() {
+        let model = AppModel(readPairings: { [] })
+        model.fleet.startDemo()
+        let store = model.agentScopeStore
+        let filter = model.tagFilter
+        let saved = (store.nonGreenPRsOnly, store.scope, filter.tag, filter.device)
+        defer { (store.nonGreenPRsOnly, store.scope, filter.tag, filter.device) = saved }
+        store.scope = nil
+        filter.tag = nil
+        filter.device = nil
+        store.nonGreenPRsOnly = true
+        XCTAssertTrue(AgentScopeStore().nonGreenPRsOnly)
+
+        func listed() -> (rows: [HomeRow], unread: [PaneKey]) {
+            let (sections, unread) = HomeTab.sections(model, sort: .priority, unreadOnly: false)
+            return (sections.flatMap(\.items), unread)
+        }
+        // The other workspaces have no badge, even the chat whose update mentions a PR.
+        let pending: [Home.PullRequest.Tone] = [.attention, .held, .waiting, .queued, .other]
+        for tone in pending {
+            model.fleet.updateDemo { $0[0].home?.workspaces[0].pullRequest?.tone = tone }
+            let result = listed()
+            XCTAssertEqual(result.rows.map(\.workspace.id), ["w1", "w1"])
+            XCTAssertEqual(result.unread.map(\.pane), ["c1"])
+        }
+        store.label = "Release"
+        XCTAssertEqual(listed().rows.count, 1)
+        XCTAssertTrue(listed().unread.isEmpty)
+        store.label = nil
+        for tone in [Home.PullRequest.Tone.ready, .merged] {
+            model.fleet.updateDemo { $0[0].home?.workspaces[0].pullRequest?.tone = tone }
+            XCTAssertTrue(listed().rows.isEmpty)
+            XCTAssertTrue(listed().unread.isEmpty)
+        }
+        XCTAssertEqual(HomeSummary.presentation(
+            model: model, visible: model.fleet.machines, hasRows: false, unreadOnly: false
+        ), .nonGreenPRsOnly)
+        store.nonGreenPRsOnly = false
+        XCTAssertGreaterThan(listed().rows.count, 2)
+    }
+
     func testOnlineOnlyTracksLinkChangesWithCachedAgents() throws {
         let model = AppModel()
         model.fleet.startDemo()

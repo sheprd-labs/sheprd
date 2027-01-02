@@ -175,6 +175,14 @@ pub enum ClientMessage {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "command")]
 pub enum Command {
+    /// Only when the exact reply is still current. Never queued or sent
+    /// to a program without [`Transcript::can_react`].
+    React {
+        reaction: crate::reaction::ReplyReaction,
+        cursor: Cursor,
+        reply: crate::EntryId,
+        origin: Origin,
+    },
     /// Issued only over the chosen local attach socket. An older program
     /// must reject this instead of accepting an unguarded prompt.
     BoundPrompt {

@@ -545,3 +545,14 @@ fn clean_line_sanitizes_control_bidi_and_bounds_length() {
 
     assert_eq!(clean_line("\x00\u{202e}   \n\t", MAX_ACTIVITY), None);
 }
+
+#[test]
+fn idle_summary_skips_agent_reaction_markup() {
+    let mut transcript = Transcript::new("Claude");
+    transcript.entries = vec![
+        user_entry(1, "Check"),
+        agent_entry(2, "::react 👍\nDone."),
+        agent_entry(3, "::react 🎉"),
+    ];
+    assert_eq!(idle_turn_summary(&transcript).as_deref(), Some("Done."));
+}

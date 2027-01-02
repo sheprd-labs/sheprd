@@ -13,7 +13,7 @@ final class HomeSummary {
     /// The sections' `ChatList.key`s, which Collapse All folds.
     private(set) var sectionKeys: [String] = []
     enum EmptyState: Equatable {
-        case loading, unavailable, noChats, noUnread, noScopeMatches, onlineOnly
+        case loading, unavailable, noChats, noUnread, noScopeMatches, onlineOnly, nonGreenPRsOnly
         case label(String)
     }
     private(set) var emptyState: EmptyState?
@@ -43,6 +43,7 @@ final class HomeSummary {
         }
         guard let state = emptyState(for: selected) else { return nil }
         guard state == .noChats else { return state }
+        if filters.nonGreenPRsOnly { return .nonGreenPRsOnly }
         if unreadOnly { return .noUnread }
         if let label = filters.label { return .label(label) }
         if scope != nil { return .noScopeMatches }

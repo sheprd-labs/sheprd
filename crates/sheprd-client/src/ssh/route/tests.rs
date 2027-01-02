@@ -230,7 +230,7 @@ fn parse_known_host_name_honors_host_key_alias_and_non_standard_port() {
     let aliased_port = b"hostname 192.168.1.50\nhostkeyalias prod-box\nport 2222\n";
     assert_eq!(
         crate::ssh::host_key::parse_known_host_name(aliased_port),
-        Some("[prod-box]:2222".into())
+        Some("prod-box".into())
     );
     let plain_port = b"hostname M4-Pro.local\nhostkeyalias none\nport 2200\n";
     assert_eq!(

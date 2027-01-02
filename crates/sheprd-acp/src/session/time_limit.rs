@@ -159,7 +159,9 @@ impl State {
                 relayed: false,
                 ..
             } => origin.as_ref().is_some_and(Origin::is_person),
-            Command::DeliverPrompt { origin, .. } => origin.is_person(),
+            Command::DeliverPrompt { origin, .. } | Command::React { origin, .. } => {
+                origin.is_person()
+            }
             // Only clients with a button for it send it.
             Command::SendNow { .. } => true,
             _ => false,
@@ -385,7 +387,10 @@ impl<R: FnMut(Update)> Session<R> {
             Command::Prompt { text, .. } | Command::DeliverPrompt { text, .. } => {
                 !matches!(text.split_whitespace().next(), Some("/timer" | "/budget"))
             }
-            Command::PromptOnce { .. } | Command::SendNow { .. } | Command::Restart => true,
+            Command::PromptOnce { .. }
+            | Command::React { .. }
+            | Command::SendNow { .. }
+            | Command::Restart => true,
             _ => false,
         };
         if writes {

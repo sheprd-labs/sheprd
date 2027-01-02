@@ -50,6 +50,8 @@ pub(super) struct Snapshot {
     pub active: Option<Saved>,
     pub waiting: Vec<Saved>,
     pub accepted: VecDeque<CommandId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<super::drafts::Shared>,
 }
 
 impl Snapshot {
@@ -87,9 +89,21 @@ impl Snapshot {
 /// and receipts together, before the caller can publish or send anything.
 pub(super) trait TurnStore {
     fn load(&self) -> Result<Option<Snapshot>, Error>;
-    fn replace(&self, next: &Snapshot) -> Result<(), Error>;
+    fn prepare(&self, next: &Snapshot) -> Result<Prepared, Error>;
+    fn replace_using(&self, next: &Snapshot, prepared: Option<Prepared>) -> Result<(), Error>;
+    fn replace(&self, next: &Snapshot) -> Result<(), Error> {
+        self.replace_using(next, None)
+    }
 }
 
+/// A synced private file with no authority to retire the active dispatch.
+/// Only reuse it if the actual commit encodes to exactly these bytes.
+pub(super) struct Prepared {
+    bytes: Vec<u8>,
+    file: tempfile::NamedTempFile,
+}
+
+#[derive(Clone)]
 pub(super) struct FileStore {
     pub dir: PathBuf,
     pub thread: ThreadId,
@@ -142,7 +156,32 @@ impl TurnStore for FileStore {
         Ok(Some(state))
     }
 
-    fn replace(&self, next: &Snapshot) -> Result<(), Error> {
+    fn prepare(&self, next: &Snapshot) -> Result<Prepared, Error> {
+        self.stage(self.encode(next)?)
+    }
+
+    fn replace_using(&self, next: &Snapshot, prepared: Option<Prepared>) -> Result<(), Error> {
+        let bytes = self.encode(next)?;
+        let ready = match prepared {
+            Some(ready) if ready.bytes == bytes => ready,
+            _ => self.stage(bytes)?,
+        };
+        ready.file.persist(self.path()).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+}
+
+impl FileStore {
+    fn stage(&self, bytes: Vec<u8>) -> Result<Prepared, Error> {
+        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        Ok(Prepared { bytes, file })
+    }
+
+    fn encode(&self, next: &Snapshot) -> Result<Vec<u8>, Error> {
         next.validate(self.thread)?;
         // Bound encoding too, including escaped text and origin metadata.
         let mut writer = Buffer::default();
@@ -167,12 +206,6 @@ impl TurnStore for FileStore {
         if writer.0.len() + reserve > LIMIT {
             return Err(Error::Full);
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
-        tmp.write_all(&writer.0)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(self.path()).map_err(|e| e.error)?;
-        #[cfg(unix)]
-        File::open(&self.dir)?.sync_all()?;
-        Ok(())
+        Ok(writer.0)
     }
 }

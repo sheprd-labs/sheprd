@@ -1,0 +1,4 @@
+[plugin]
+description = "A square in the status bar for every agent: who works, who finished and who needs you"
+permissions = ["sheprd.read", "sheprd.navigate"]
+title       = "Agent Squares"

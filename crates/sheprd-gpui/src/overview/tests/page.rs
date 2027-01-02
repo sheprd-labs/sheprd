@@ -14,7 +14,7 @@ use std::sync::Arc;
 /// A connected window with the bar, a blocked, a working, and a finished
 /// agent, on
 /// the Overview.
-pub(super) fn fixture(
+pub(in crate::overview) fn fixture(
     cx: &mut gpui::TestAppContext,
 ) -> (Entity<SheprdWindow>, &mut VisualTestContext) {
     let (view, cx) = window(cx);
@@ -29,7 +29,7 @@ pub(super) fn fixture(
 }
 
 /// The fixture's window before it shows the Overview.
-pub(super) fn window(
+pub(in crate::overview) fn window(
     cx: &mut gpui::TestAppContext,
 ) -> (Entity<SheprdWindow>, &mut VisualTestContext) {
     let (fixture, cx) = cx.add_window_view(|window, cx| {
@@ -59,7 +59,7 @@ pub(super) fn window(
     (view, cx)
 }
 
-pub(super) fn draw(cx: &mut VisualTestContext) {
+pub(in crate::overview) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
         full_draw(window, cx).clear(cx);
@@ -68,7 +68,7 @@ pub(super) fn draw(cx: &mut VisualTestContext) {
 
 /// The bounds an element drew with; selectors built at run time are leaked,
 /// as the test context keeps only static ones.
-pub(super) fn bounds(
+pub(in crate::overview) fn bounds(
     cx: &mut VisualTestContext,
     selector: impl Into<String>,
 ) -> Option<Bounds<Pixels>> {
@@ -76,7 +76,7 @@ pub(super) fn bounds(
     cx.debug_bounds(selector)
 }
 
-pub(super) fn click(cx: &mut VisualTestContext, selector: impl Into<String>) {
+pub(in crate::overview) fn click(cx: &mut VisualTestContext, selector: impl Into<String>) {
     let selector = selector.into();
     let bounds = bounds(cx, selector.clone()).unwrap_or_else(|| panic!("{selector}"));
     cx.simulate_click(bounds.center(), Modifiers::default());

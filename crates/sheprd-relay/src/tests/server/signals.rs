@@ -1,7 +1,7 @@
 //! What the metrics say of real sessions and refusals, and what they
 //! never say.
 
-use super::*;
+use crate::tests::server::*;
 use std::collections::{HashMap, HashSet};
 
 /// The value of the series `name`, labels included.
@@ -126,7 +126,8 @@ const LABELS: &[(&str, usize)] = &[
     ("reason", 40),
     ("resource", 12),
     ("scope", 3),
-    ("stage", 8),
+    // Eight timeout stages and four buffer stages share "accept".
+    ("stage", 11),
     ("version", 1),
     ("window", 2),
 ];

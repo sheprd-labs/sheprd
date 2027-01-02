@@ -61,6 +61,28 @@ fn sample_chat(boot: Option<&str>, run_state: RunState, auto_continue: bool) -> 
 }
 
 #[test]
+fn lumen_preserves_the_agent_id_for_older_daemons() {
+    let store = Store::open_in_memory().unwrap();
+    let mut chat = sample_chat(None, RunState::Idle, true);
+    chat.agent = Agent::Moltis;
+    store.upsert_chat(&chat).unwrap();
+    let id: String = store
+        .connection
+        .query_row("SELECT agent FROM chats", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "moltis");
+    assert_eq!(
+        store
+            .get_chat(&chat.thread_id)
+            .unwrap()
+            .unwrap()
+            .agent
+            .name(),
+        "lumen"
+    );
+}
+
+#[test]
 fn chat_pi_program_persists_across_upsert_and_reload() {
     let store = Store::open_in_memory().unwrap();
     let mut chat = sample_chat(None, RunState::Idle, true);
@@ -107,6 +129,11 @@ fn open_on_disk_enables_wal_and_rejects_newer_schema() {
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap();
     assert!(mode.eq_ignore_ascii_case("wal"));
+    let synchronous: i64 = store
+        .connection
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(synchronous, 1, "use NORMAL to avoid a sync per WAL commit");
 
     let boot = BootId::new("boot-1").unwrap();
     store.set_boot_id(&boot).unwrap();

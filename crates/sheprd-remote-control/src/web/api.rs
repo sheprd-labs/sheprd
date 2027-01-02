@@ -438,7 +438,7 @@ pub(super) async fn command(
         | Command::SetShared { .. } => {
             return Err(ApiError::Invalid("local chats only"));
         }
-        Command::DeliverPrompt { .. } => {
+        Command::React { .. } | Command::DeliverPrompt { .. } => {
             return Err(ApiError::Invalid("use the delivery endpoint"));
         }
         Command::Prompt {

@@ -218,3 +218,34 @@ fn the_pulse_beats_without_rebuilding_the_sidebar(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert_eq!(sidebar.read(cx).renders, renders));
     assert!(cx.debug_bounds("chat-working").is_some());
 }
+
+#[gpui::test]
+fn acknowledgement_keeps_dots_and_the_first_visible_avatar(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut message = running();
+    let ServerMessage::Snapshot { transcript, .. } = &mut message else {
+        unreachable!()
+    };
+    transcript.entries.push(agent(2, "::react 👀"));
+    let mut stream = attach_with(&view, &program, message, cx);
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-thinking-dots").is_some());
+    assert!(cx.debug_bounds("chat-reaction-1").is_some());
+    assert!(cx.debug_bounds("chat-avatar-2").is_none());
+    send(
+        &mut stream,
+        &change(
+            Change::Push {
+                entry: agent(3, "Working."),
+            },
+            cursor(1, 1),
+        ),
+    );
+    wait_until(|| {
+        poll(&view, &program, cx);
+        cx.debug_bounds("chat-message-body-3").is_some()
+    });
+    assert!(cx.debug_bounds("chat-thinking-dots").is_none());
+    assert!(cx.debug_bounds("chat-avatar-3").is_some());
+}

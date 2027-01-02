@@ -208,7 +208,7 @@ pub(super) fn thread(chat: &ChatPane) -> Option<(String, Option<String>)> {
 /// app in step, such as drafts.
 pub(super) fn chat_action(command: &Command) -> Option<&'static str> {
     Some(match command {
-        Command::Prompt { .. } | Command::DeliverPrompt { .. } => "prompt",
+        Command::Prompt { .. } | Command::DeliverPrompt { .. } | Command::React { .. } => "prompt",
         Command::Answer { .. }
         | Command::AnswerQuestion { .. }
         | Command::AnswerWithFile { .. } => "answer",

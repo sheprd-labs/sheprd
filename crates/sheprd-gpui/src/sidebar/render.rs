@@ -670,21 +670,24 @@ impl SheprdWindow {
                         },
                         fold,
                         grouped,
-                        badge: RowBadge::with_shared(
-                            workspace_badge_with_saved_pr(
-                                workspace,
-                                pr_view.as_ref().map(|view| (&self.menu.pr_cache, view)),
-                                saved_pr,
-                                (
-                                    (endpoint_index == 0).then_some(&self.git),
-                                    self.config.sidebar_style.change_counts,
-                                    self.uncommitted_source(endpoint_index, cx).as_ref(),
+                        badge: RowBadge::with_overdue(
+                            RowBadge::with_shared(
+                                workspace_badge_with_saved_pr(
+                                    workspace,
+                                    pr_view.as_ref().map(|view| (&self.menu.pr_cache, view)),
+                                    saved_pr,
+                                    (
+                                        (endpoint_index == 0).then_some(&self.git),
+                                        self.config.sidebar_style.change_counts,
+                                        self.uncommitted_source(endpoint_index, cx).as_ref(),
+                                    ),
+                                    (&self.teleport_marks, &endpoint.id),
+                                    (note.as_deref(), muted),
+                                    theme,
                                 ),
-                                (&self.teleport_marks, &endpoint.id),
-                                (note.as_deref(), muted),
-                                theme,
+                                SharedMark::of(&sharing, 0, index),
                             ),
-                            SharedMark::of(&sharing, 0, index),
+                            sessions.overdue(workspace, folded).map(str::to_owned),
                         ),
                         removing: removing_row,
                         closed: closed_project,

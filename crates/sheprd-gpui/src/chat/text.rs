@@ -8,6 +8,17 @@ use sheprd_chat_protocol::{
     Author, EntryKind, OnceContext, OnceMark, Transcript, TurnEnd, TurnSummary, display,
 };
 
+/// Default threshold in milliseconds before a running turn warns in red.
+#[cfg(test)]
+pub(crate) const LONG_TURN_MS: u64 =
+    crate::config::chat::DEFAULT_LONG_TURN_ALERT_MINUTES as u64 * 60_000;
+
+/// Whether a turn that has run for `elapsed_ms` has crossed `threshold_ms`
+/// (strictly greater). `None` means the alert is disabled (`0` minutes).
+pub(crate) fn is_long_turn(elapsed_ms: u64, threshold_ms: Option<u64>) -> bool {
+    threshold_ms.is_some_and(|limit| elapsed_ms > limit)
+}
+
 /// `950ms`, `12s`, `3m 4s`, or `1h 2m`.
 pub(crate) fn duration(ms: u64) -> String {
     let seconds = ms / 1000;

@@ -40,6 +40,8 @@ pub enum Error {
     InvalidLineHeight(&'static str),
     #[error("chat.long_*_chars must be 1–99999, and chat.long_*_lines 1–999")]
     InvalidLongText,
+    #[error("chat.long_turn_alert_minutes must be between 0 and 10080 minutes")]
+    InvalidLongTurnAlertMinutes,
     #[error("project_size must be a TOML table")]
     InvalidProjectSizeTable,
     #[error("layout.sidebar_gap must be finite and between 0 and 64 logical pixels")]

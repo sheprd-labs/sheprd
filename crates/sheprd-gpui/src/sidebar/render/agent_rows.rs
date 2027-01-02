@@ -342,7 +342,10 @@ impl SheprdWindow {
         } else {
             row_cx
         };
-        let row_cx = &row_cx.marked(reading.row_mark(), quiet);
+        let row_cx = &row_cx.marked(
+            reading.row_mark(self.config.chat.long_turn_alert_ms()),
+            quiet,
+        );
         Cell::new(
             rows,
             RowData::Agent(AgentRow {

@@ -31,6 +31,9 @@ pub struct TranscriptMeta {
     /// Accepts guarded delivery from a phone's outbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt_delivery_v1: bool,
+    /// Accepts a reply-bound reaction via [`crate::Command::React`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_react: bool,
     /// Runs the person's commands without the agent ([`crate::Command::RunCommand`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs_commands: bool,
@@ -153,6 +156,7 @@ impl Transcript {
             idle_sleep,
             time_limit,
             prompt_delivery_v1,
+            can_react,
             runs_commands,
             private_commands,
             checks_stale_through,
@@ -199,6 +203,7 @@ impl Transcript {
             idle_sleep: *idle_sleep,
             time_limit: *time_limit,
             prompt_delivery_v1: *prompt_delivery_v1,
+            can_react: *can_react,
             runs_commands: *runs_commands,
             private_commands: *private_commands,
             checks_stale_through: *checks_stale_through,
@@ -248,6 +253,7 @@ impl Transcript {
             idle_sleep,
             time_limit,
             prompt_delivery_v1,
+            can_react,
             runs_commands,
             private_commands,
             checks_stale_through,
@@ -292,6 +298,7 @@ impl Transcript {
         self.idle_sleep = idle_sleep;
         self.time_limit = time_limit;
         self.prompt_delivery_v1 = prompt_delivery_v1;
+        self.can_react = can_react;
         self.runs_commands = runs_commands;
         self.private_commands = private_commands;
         self.checks_stale_through = checks_stale_through;

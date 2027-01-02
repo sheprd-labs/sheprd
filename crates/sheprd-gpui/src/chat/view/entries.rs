@@ -124,11 +124,10 @@ impl SheprdWindow {
             EntryKind::User { text, .. } | EntryKind::Agent { text } => {
                 let agent = matches!(entry.kind, EntryKind::Agent { .. });
                 let text = if agent {
-                    let (reaction, rest) = sheprd_chat_protocol::reaction::split(text);
-                    if reaction.is_some() && rest.trim().is_empty() {
+                    if sheprd_chat_protocol::reaction::hidden(&entry.kind) {
                         return div().into_any_element();
                     }
-                    rest
+                    sheprd_chat_protocol::reaction::split(text).1
                 } else {
                     text.as_str()
                 };

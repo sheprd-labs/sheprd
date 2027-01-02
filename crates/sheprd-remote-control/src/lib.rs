@@ -42,6 +42,7 @@ pub mod server;
 pub mod sharing;
 #[cfg(feature = "server")]
 pub mod signing;
+pub mod skills;
 #[cfg(feature = "server")]
 mod ssh_access;
 #[cfg(feature = "server")]

@@ -45,10 +45,13 @@ on the pull request, so a fork's code never reaches our machines, nor does a
 bot's: Dependabot's branches live here too, but bring in new dependencies'
 build scripts. A member whose organization membership is private may be
 listed otherwise, and then runs hosted. The iOS workflow's Swift tests and
-simulator build run here only when `CI_IOS_RUNNER` names the labels of Macs
-with Xcode 27, as not every Mac `CI_MACOS_RUNNER` names has it; without it
-they run on GitHub's `xcode-27` image. Its TestFlight upload stays hosted,
-since it imports signing keys. Windows and Linux release builds stay hosted. [Desktop release builds](#desktop-release-macs)
+simulator build run here only when `CI_IOS_RUNNER` names Macs with Xcode 27,
+as not every Mac `CI_MACOS_RUNNER` names has it; without it they run on
+GitHub's `xcode-27` image. Labels alone cannot tell those Macs apart, so it
+names the organization's runner group, which the Macs registered on the
+repository are not in:
+`{"group": "default", "labels": ["self-hosted", "macOS", "ARM64", "tart"]}`.
+Its TestFlight upload stays hosted, since it imports signing keys. Windows and Linux release builds stay hosted. [Desktop release builds](#desktop-release-macs)
 and the macOS Nix check use the same Macs as trusted pull requests.
 
 Android's JVM tests and debug APK builds share one macOS slot under the
@@ -192,9 +195,10 @@ scripts/ci-runners/runners.sh status m4-pro-1.local
 - `resize` stops each VM, gives it the sizes below (or `MACOS_CPU`,
   `MACOS_MEMORY_MB`, `MACOS_DISK_GB`, `LINUX_CPU`, `LINUX_MEMORY_MB`,
   `LINUX_DISK_GB`), and starts it again; the guest grows its file system.
-  Two macOS VMs take 5 cores and 14 GB each, an Ubuntu VM 4 cores and 8 GB,
-  which leaves a 12-core, 48 GB Mac mini 12 GB; giving the VMs 44 GB left
-  the hosts compressing memory.
+  Two macOS VMs take 5 cores and 14 GB each (leaving a 12-core, 48 GB Mac mini
+  20 GB); on hosts paired with an Ubuntu ARM64 VM, one macOS VM (5 cores,
+  14 GB) and one Ubuntu VM (6 cores, 18 GB, 180 GB disk) leave the host 16 GB.
+  Giving the VMs 44 GB left the hosts compressing memory.
 - `setup` installs what the Cirrus Labs base images lack
   (`guest-setup.sh`): Rust through `rustup`, `openssl@3` and a recent
   Python on macOS, with `just`, XcodeGen and SwiftLint, build tools and an
@@ -254,7 +258,11 @@ the other listener during Xcode preparation waits until setup returns.
 The queue in `~/.local/state/mf-job-slot/workers.json` records worker PIDs and
 start times in arrival order. Waiters sleep until earlier workers exit, including
 post-job cleanup. The next arrival drops stale entries left by cancellations
-or restarts. The test uses an isolated queue and local processes.
+or restarts. If the queue file is missing, a worker recreates it under the
+lock only when it is the sole worker. With other workers active, the hook
+refuses the job. Run `/usr/bin/python3 -IS ~/.local/bin/mf-job-slot.py --seed`
+as the runner account to register the existing workers again.
+The test uses an isolated queue and local processes.
 
 ## Sharing the x86_64 VMs
 

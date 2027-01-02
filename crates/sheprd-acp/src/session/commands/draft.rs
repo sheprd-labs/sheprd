@@ -1,4 +1,4 @@
-use super::{Attachment, Change, Rejection, Session, Update};
+use super::{Attachment, Change, Session, Update};
 use sheprd_chat_protocol::{ATTACHED, Draft, EditorId};
 
 /// Keep every byte of typed text. If the labels exceed the display budget,
@@ -37,30 +37,17 @@ impl<R: FnMut(Update)> Session<R> {
                 .as_ref()
                 .is_some_and(|d| d.editor == editor)
         {
-            self.emit(Change::Draft {
-                draft: Draft {
-                    text: String::new(),
-                    editor,
-                },
-            });
+            self.show_draft(String::new(), editor);
         }
     }
 
-    /// Keeps a composer's unsent text for every client to show.
-    pub(super) fn set_draft(&mut self, text: String, editor: EditorId) -> Result<(), Rejection> {
-        if !Draft::fits(&text) {
-            return Err(Rejection::PromptTooLong);
-        }
-        // Typing announces a prompt: the agent starts while it is written.
-        if !text.trim().is_empty() {
-            self.wake();
-        }
+    /// An edited or restored composer no longer belongs to the launch.
+    pub(in crate::session) fn show_draft(&mut self, text: String, editor: EditorId) {
         self.thread.launch_editor = None;
         let draft = Draft { text, editor };
         if self.transcript.draft.as_ref() != Some(&draft) {
             self.emit(Change::Draft { draft });
         }
-        Ok(())
     }
 }
 

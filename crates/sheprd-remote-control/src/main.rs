@@ -368,14 +368,23 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
 /// `call NAME`: one operation for a client's `Link`. The reply, an answer or
 /// a refusal, is always printed; only a broken pipe fails the command.
 fn call(name: &str) -> ExitCode {
+    let limit = sheprd_remote_control::ops::max_request(name);
     // It may carry a signing key.
     let mut request = zeroize::Zeroizing::new(Vec::with_capacity(4096));
     if std::io::stdin()
-        .take(sheprd_remote_control::ops::MAX_REQUEST)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut request)
         .is_err()
     {
         return ExitCode::FAILURE;
+    }
+    if (request.len() as u64) > limit {
+        let reply =
+            br#"{"refused":{"kind":"bad_request","message":"request exceeds maximum size"}}"#;
+        return match std::io::Write::write_all(&mut std::io::stdout().lock(), reply) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
     }
     let reply = sheprd_remote_control::ops::call(name, &request);
     match std::io::Write::write_all(&mut std::io::stdout().lock(), &reply) {

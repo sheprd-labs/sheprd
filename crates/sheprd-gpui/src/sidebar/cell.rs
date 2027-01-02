@@ -17,9 +17,10 @@ use super::{
 };
 use crate::{
     config::{FontConfig, LayoutMode, Theme},
+    direction::Logical,
     roles::AgentMark,
 };
-use gpui::{App, ClickEvent, Div, ElementId, ParentElement, Styled, Window};
+use gpui::{App, ClickEvent, Div, ElementId, InteractiveElement, ParentElement, Styled, Window};
 use sheprd_client::protocol::AgentStatus;
 use sheprd_session::Workspace;
 use std::borrow::Cow;
@@ -234,24 +235,53 @@ impl<'a> Cell<'a> {
     /// style's bar is added here, on the row's leading edge, so every layout
     /// shows it in the same place without drawing it itself.
     pub(super) fn row(self) -> Div {
-        let (row, rail) = match self.data {
+        let (row, rail, overdue_wash) = match self.data {
             RowData::Workspace(row) => {
                 let row = *row;
                 let rail = (!row.removing)
                     .then(|| self.cx.indicators.rail(row.status, row.label))
                     .flatten();
-                (self.layout.workspace(row, self.state, self.cx), rail)
+                let overdue_wash = (!row.removing
+                    && !self.state.selected
+                    && self.cx.indicators.chat_mark() == Some(super::ChatMark::LongRunning))
+                .then(|| overdue_row_wash(row.label, &self.cx.look, self.cx.theme));
+                (
+                    self.layout.workspace(row, self.state, self.cx),
+                    rail,
+                    overdue_wash,
+                )
             }
             RowData::Agent(row) => {
                 let rail = self.cx.indicators.rail(row.status, &row.key);
-                (self.layout.agent(row, self.state, self.cx), rail)
+                (self.layout.agent(row, self.state, self.cx), rail, None)
             }
+        };
+        let row = match overdue_wash {
+            Some(wash) => row.relative().child(wash),
+            None => row,
         };
         match rail {
             Some(rail) => row.relative().child(rail),
             None => row,
         }
     }
+}
+
+/// Subtle red wash across an unselected workspace row whose active turn has
+/// run past the long-running alert threshold.
+fn overdue_row_wash(key: &str, look: &SidebarLook, theme: &Theme) -> Div {
+    let red = theme.ink(theme.palette[1]);
+    let edge = gpui::px(look.spacing() / 2.);
+    let inset = gpui::px(look.inset());
+    gpui::div()
+        .debug_selector(|| format!("overdue-wash-{key}"))
+        .absolute()
+        .inset_s(inset)
+        .inset_e(inset)
+        .top(edge)
+        .bottom(edge)
+        .rounded(gpui::px(look.density.radius))
+        .bg(gpui::rgb(red).opacity(0.07))
 }
 
 /// The rows a layout draws: Herdr's for every density, or a design of its own.

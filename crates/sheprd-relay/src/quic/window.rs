@@ -22,6 +22,7 @@
 //! those open could use is still charged.
 
 use crate::hub::{Buffer, Hub};
+use crate::metrics::BufferStage;
 use quinn::{Connection, VarInt};
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -163,7 +164,15 @@ impl Window {
     /// `None` when the hub's budget, or this caller's share of it, cannot
     /// cover it. Counted against the connection's original address.
     pub fn widen(self: &Arc<Self>, hub: &Arc<Hub>) -> Option<Widened> {
-        let reserve = || hub.reserve_buffer(self.address, SESSION.into());
+        self.widen_for(hub, BufferStage::Dial)
+    }
+
+    pub(super) fn widen_for(
+        self: &Arc<Self>,
+        hub: &Arc<Hub>,
+        stage: BufferStage,
+    ) -> Option<Widened> {
+        let reserve = || hub.reserve_for(self.address, SESSION.into(), stage);
         let send = reserve()?;
         let mut state = self.state();
         let mut next = state.sizes;
@@ -189,7 +198,7 @@ impl Window {
         let mut next = state.sizes;
         next.streams = next.streams.saturating_add(1);
         state.fund(&next, 0, || {
-            hub.reserve_buffer(self.address, SESSION.into())
+            hub.reserve_for(self.address, SESSION.into(), BufferStage::Stream)
         })?;
         self.apply(&mut state, next);
         drop(state);

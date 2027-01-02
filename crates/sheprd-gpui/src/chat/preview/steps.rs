@@ -103,3 +103,110 @@ pub(super) fn tool_pane() -> Vec<Entry> {
     }
     entries
 }
+
+/// Seeds a four-workspace sidebar and focused chat with long-running turns so
+/// native screenshots show both the bottom red timer pill and unselected
+/// sidebar alert rows alongside normal working and idle rows.
+pub(super) fn seed_long_running(view: &mut crate::SheprdWindow) -> anyhow::Result<()> {
+    use sheprd_chat_protocol::{EndpointId, Status, Transcript, Turn};
+    use sheprd_client::protocol::{AgentStatus, ClientShellPane};
+
+    let now = super::super::now_ms();
+    view.sidebar_width = Some(260.);
+    view.config.status_icons = crate::config::StatusIcons::Braille;
+
+    let mut snapshot = crate::sidebar::layout_tests::snapshot(4);
+    let specs = [
+        ("agent forums", super::PANE, AgentStatus::Working, "t0"), // i18n: data
+        (
+            "ci-runner-loop",
+            "long-running-bg",
+            AgentStatus::Working,
+            "t1",
+        ), // i18n: data
+        (
+            "screencast",
+            "long-running-fresh",
+            AgentStatus::Working,
+            "t2",
+        ), // i18n: data
+        ("main", "long-running-idle", AgentStatus::Idle, "t3"),    // i18n: data
+    ];
+    let tab_template = snapshot.tabs[0].clone();
+    let agent_template = snapshot.agents[0].clone();
+    snapshot.tabs.clear();
+    snapshot.agents.clear();
+    snapshot.panes.clear();
+    for (idx, (label, pane_id, status, tab_id)) in specs.into_iter().enumerate() {
+        let ws_id = format!("w{idx}");
+        snapshot.workspaces[idx].label = label.into();
+        snapshot.workspaces[idx].agent_status = status;
+        let mut tab = tab_template.clone();
+        tab.tab_id = tab_id.into();
+        tab.workspace_id = ws_id.clone();
+        tab.label = label.into();
+        tab.agent_status = status;
+        snapshot.tabs.push(tab);
+        let mut agent = agent_template.clone();
+        agent.pane_id = pane_id.into();
+        agent.workspace_id = ws_id.clone();
+        agent.tab_id = tab_id.into();
+        agent.name = Some(label.into());
+        agent.display_agent = Some("Codex".into()); // i18n: data
+        agent.agent_status = status;
+        agent.focused = idx == 0;
+        snapshot.agents.push(agent);
+        snapshot.panes.push(ClientShellPane {
+            pane_id: pane_id.into(),
+            workspace_id: ws_id,
+            tab_id: tab_id.into(),
+            label: Some(label.into()),
+            cwd: None,
+            foreground_cwd: None,
+            focused: idx == 0,
+            right_click_passthrough: false,
+        });
+    }
+    snapshot.focused_workspace_id = Some("w0".into());
+    snapshot.focused_tab_id = Some("t0".into());
+    snapshot.focused_pane_id = Some(super::PANE.into());
+    view.live.snapshot = Some(std::sync::Arc::new(snapshot));
+    view.endpoints[0].live = view.live.clone();
+
+    let attach =
+        |view: &mut crate::SheprdWindow, pane_id: &str, elapsed_ms: u64, entries, beside: bool| {
+            let target = super::Target {
+                existing: None,
+                pane_id: pane_id.into(),
+                endpoint: EndpointId::random(),
+                route: super::Route::Local,
+                surface: super::Surface::Herdr,
+            };
+            let transcript = Transcript {
+                agent: "Codex".into(), // i18n: data
+                status: Status::Working,
+                turn: Some(Turn {
+                    started_ms: now.saturating_sub(elapsed_ms),
+                    automated: false,
+                    answered: false,
+                }),
+                entries,
+                ..Transcript::default()
+            };
+            if beside {
+                view.chats.preview_beside(target, transcript)
+            } else {
+                view.chats.preview(target, transcript)
+            }
+        };
+    attach(
+        view,
+        super::PANE,
+        (3 * 60 + 56) * 60_000,
+        tool_pane(),
+        false,
+    )?;
+    attach(view, "long-running-bg", 48 * 60_000, Vec::new(), true)?;
+    attach(view, "long-running-fresh", 4 * 60_000, Vec::new(), true)?;
+    Ok(())
+}
