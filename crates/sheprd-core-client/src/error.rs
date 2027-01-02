@@ -90,7 +90,24 @@ pub enum Error {
 /// differs from core build …". A core running during an update is the older.
 const STALE_BUILD: [&str; 2] = ["is not current for core build", "differs from core build"];
 
+/// How herdr-core words a refused `terminal.run` whose holder it waited for
+/// in vain.
+const STALLED_HOLDER: &str = "the holder did not answer";
+
 impl Error {
+    /// Whether the core and its holder, the process that owns the terminals,
+    /// stopped talking: no terminal starts and no program in one is named
+    /// until `herdr-core server restart`, which running programs survive.
+    /// The holder may still run the refused start once it recovers, so a
+    /// start refused this way must not be sent again.
+    pub fn stalled_holder(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused { method: Method::TerminalRun, kind: Some(kind), message }
+                if kind == crate::wire::SPAWN_FAILED && message.contains(STALLED_HOLDER)
+        )
+    }
+
     /// Whether the core cannot start terminals because its executable was
     /// replaced while it ran, as a rebuild or an in-place update does: the
     /// holder it starts from that path is another build, which it refuses

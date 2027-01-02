@@ -13,6 +13,21 @@ pub enum Error {
     EditFile(#[source] std::io::Error),
     #[error("Could not read the terminal's history")]
     History(#[source] std::sync::Arc<dyn std::error::Error + Send + Sync>),
+    /// This computer's core stopped talking to its holder and was restarted.
+    /// The start is not sent again: the old holder may still run it.
+    #[error("Herdr 2 had stopped answering, so Sheprd restarted it. Try again")]
+    HolderRestarted,
+    /// The core and the holder that owns its terminals stopped talking; the
+    /// app restarts only this computer's.
+    #[error(
+        "Herdr 2 stopped answering and cannot start terminals until it restarts. Run `herdr-core server restart` on that computer (running programs keep running), then try again"
+    )]
+    HolderStalled(#[source] Box<Error>),
+    /// This computer's holder was stuck and restarting its core failed.
+    #[error(
+        "Herdr 2 stopped answering, and restarting it failed: {0}. Run `herdr-core server restart` (running programs keep running), then try again"
+    )]
+    HolderStalledRestart(#[source] Box<Error>),
     #[error("The selected text moved before it was read")]
     Moved,
     #[error("This build has no herdr-core beside it; install herdr-core from releases.herdr.dev")]
@@ -55,6 +70,12 @@ impl Error {
     /// replaced while it ran (`sheprd_core_client::Error::stale_core`).
     pub(crate) fn stale_core(&self) -> bool {
         matches!(self, Self::Core(error) if error.stale_core())
+    }
+
+    /// Whether the core and its holder stopped talking
+    /// (`sheprd_core_client::Error::stalled_holder`).
+    pub(super) fn stalled_holder(&self) -> bool {
+        matches!(self, Self::Core(error) if error.stalled_holder())
     }
 
     /// Whether nothing answered at this computer's core socket.

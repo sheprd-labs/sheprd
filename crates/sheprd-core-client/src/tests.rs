@@ -15,8 +15,11 @@ mod live;
 mod live_bridge;
 #[cfg(unix)]
 mod live_graphics;
+#[cfg(unix)]
+mod live_stall;
 mod send;
 mod stale;
+mod stall;
 mod stream;
 
 use crate::frame::{Decoder, Frame, Kind, encode};

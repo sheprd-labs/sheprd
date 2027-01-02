@@ -304,7 +304,10 @@ fn join(start: Start) -> Result<CoreBackend, Error> {
     let _restart = restart_lock();
     let endpoint = Endpoint::resolve(sheprd_client::login_env::var)?;
     let first = match Core::connect(&endpoint) {
-        Ok(core) => return Ok(CoreBackend::new(core, SCROLLBACK)),
+        Ok(core) => {
+            super::stall::watch(&endpoint);
+            return Ok(CoreBackend::new(core, SCROLLBACK));
+        }
         Err(error) => error,
     };
     // The App Store build only joins: a core it started would inherit its
@@ -319,6 +322,7 @@ fn join(start: Start) -> Result<CoreBackend, Error> {
     }
     let binary = crate::bundled::locate(PROGRAM).ok_or(Error::NotBundled)?;
     sheprd_core_client::start(&binary, sheprd_client::login_env::apply, START_TIMEOUT)?;
+    super::stall::watch(&endpoint);
     dial_started(&endpoint)
 }
 
@@ -328,8 +332,8 @@ pub(super) fn restarts() -> u64 {
 }
 
 /// Blocking: a fresh link to this computer's core for a start that began
-/// after `seen` restarts and found the core stale, starting no terminals
-/// because its executable was replaced while it ran. The core is restarted
+/// after `seen` restarts and found the core starting no terminals, because
+/// its executable was replaced while it ran or its holder is stuck. The core is restarted
 /// from the same `herdr-core` a start would use, unless another start
 /// already restarted it since, when this only joins the new one; programs
 /// in its terminals keep running.

@@ -56,7 +56,7 @@ impl Sandbox {
         }
     }
 
-    fn command(binary: &OsString, vars: &[(&'static str, OsString)]) -> Command {
+    pub(super) fn command(binary: &OsString, vars: &[(&'static str, OsString)]) -> Command {
         let mut command = Command::new(binary);
         command
             .env_clear()

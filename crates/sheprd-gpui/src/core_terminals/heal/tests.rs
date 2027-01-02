@@ -13,11 +13,21 @@ fn stale() -> Error {
     .into()
 }
 
+fn stalled() -> Error {
+    sheprd_core_client::Error::Refused {
+        method: Method::TerminalRun,
+        kind: Some("spawn_failed".into()),
+        message: "the holder did not answer".into(),
+    }
+    .into()
+}
+
 /// How a stand-in core answers a start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
     Starts,
     Stale,
+    Stalled,
     Lost,
 }
 
@@ -29,6 +39,7 @@ fn start(core: &Core) -> Result<u32, Error> {
     match core.1 {
         Answer::Starts => Ok(core.0),
         Answer::Stale => Err(stale()),
+        Answer::Stalled => Err(stalled()),
         Answer::Lost => Err(sheprd_core_client::Error::Lost.into()),
     }
 }
@@ -148,4 +159,47 @@ fn a_failed_restart_names_its_reason_in_the_toast() {
 fn other_start_failures_keep_the_flash() {
     assert!(super::advice(&Error::NotBundled).is_none());
     assert!(super::advice(&stale()).is_none());
+}
+
+/// The stuck holder may still run the first start, so a second could start
+/// an agent twice.
+#[test]
+fn a_stuck_holder_restarts_the_core_but_never_the_program() {
+    let mut core = Core(1, Answer::Stalled);
+    let starts = std::cell::Cell::new(0);
+    let (started, replaced) = retry(
+        &mut core,
+        true,
+        |core| {
+            starts.set(starts.get() + 1);
+            start(core)
+        },
+        || Ok(Core(2, Answer::Starts)),
+    );
+    assert!(matches!(started, Err(Error::HolderRestarted)));
+    assert!(replaced);
+    assert_eq!((core, starts.get()), (Core(2, Answer::Starts), 1));
+}
+
+#[test]
+fn another_hosts_stuck_holder_says_what_to_run_instead_of_restarting() {
+    let mut core = Core(1, Answer::Stalled);
+    let (started, replaced) = retry(&mut core, false, start, no_repair);
+    let error = started.unwrap_err();
+    assert!(matches!(error, Error::HolderStalled(_)), "{error:?}");
+    assert!(super::advice(&error).is_some());
+    assert!(!replaced);
+}
+
+#[test]
+fn the_watchers_restart_says_programs_kept_running_or_what_to_run() {
+    let now = std::time::Instant::now();
+    let body = super::watched_notice(Ok(()), now).body.unwrap();
+    assert!(body.contains("kept running"), "{body}");
+    assert!(!body.contains("herdr-core server restart"), "{body}");
+    let body = super::watched_notice(Err(Error::NotBundled), now)
+        .body
+        .unwrap();
+    assert!(body.contains("no herdr-core beside it"), "{body}");
+    assert!(body.ends_with("\nherdr-core server restart"), "{body}");
 }

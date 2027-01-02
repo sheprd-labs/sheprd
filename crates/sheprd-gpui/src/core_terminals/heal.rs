@@ -4,6 +4,11 @@
 //! restarted once and the start tried again on the new one; programs already
 //! running keep running. Another host's is left to its user, with what to
 //! run there.
+//!
+//! A core that stopped talking to the holder owning its terminals
+//! (`sheprd_core_client::Error::stalled_holder`) is restarted too, but the
+//! start is left to the user: the holder may still run the first one.
+//! `super::stall` finds such a core before anything is started.
 
 use super::{Error, Host, provider::Provider};
 use crate::{i18n::fl, notifications::Notice, window::Flash};
@@ -55,6 +60,19 @@ pub(super) fn retry<P, T>(
     };
     let error = match start(provider) {
         Err(error) if error.stale_core() => error,
+        Err(error) if error.stalled_holder() => {
+            if !repairs {
+                return (Err(Error::HolderStalled(Box::new(error))), false);
+            }
+            tracing::warn!(%error, "Restarting this computer's herdr-core, whose holder is stuck");
+            return match repair() {
+                Ok(fresh) => {
+                    *provider = fresh;
+                    (Err(Error::HolderRestarted), true)
+                }
+                Err(failed) => (Err(Error::HolderStalledRestart(Box::new(failed))), false),
+            };
+        }
         started => return (started, false),
     };
     if !repairs {
@@ -89,6 +107,19 @@ impl crate::SheprdWindow {
             .receive([notice]);
         cx.notify();
     }
+
+    /// Says once, in the first window to look, that the watcher restarted
+    /// this computer's core, or could not. True when it said so.
+    pub(super) fn show_watched_restart(&mut self) -> bool {
+        let Some(outcome) = super::stall::take_outcome() else {
+            return false;
+        };
+        let notice = watched_notice(outcome, Instant::now());
+        self.endpoints[self.selected_endpoint]
+            .toasts
+            .receive([notice]);
+        true
+    }
 }
 
 /// What the stale-core toast asks of the user, or `None` for another error.
@@ -99,6 +130,11 @@ fn advice(error: &Error) -> Option<String> {
             "core-terminals-stale-restart-failed",
             reason = reason.to_string()
         )),
+        Error::HolderStalled(_) => Some(fl!("core-terminals-stalled-body")),
+        Error::HolderStalledRestart(reason) => Some(fl!(
+            "core-terminals-stalled-restart-failed",
+            reason = reason.to_string()
+        )),
         _ => None,
     }
 }
@@ -107,11 +143,32 @@ fn advice(error: &Error) -> Option<String> {
 const RESTART: &str = "herdr-core server restart";
 
 fn stale_notice(advice: String, now: Instant) -> Notice {
-    use sheprd_client::protocol::{SemanticNotification, SemanticNotificationKind};
-    let title = fl!("core-terminals-stale-title");
     // The command is the shell's, the same in every language.
     // Windows finds `herdr-core.exe` from this name too.
     let body = format!("{advice}\n{RESTART}");
+    notice(fl!("core-terminals-stale-title"), body, now)
+}
+
+/// What the watcher's restart (`super::stall`) tells the user.
+fn watched_notice(outcome: Result<(), Error>, now: Instant) -> Notice {
+    match outcome {
+        Ok(()) => notice(
+            fl!("core-terminals-stalled-restarted-title"),
+            fl!("core-terminals-stalled-restarted-body"),
+            now,
+        ),
+        Err(reason) => stale_notice(
+            fl!(
+                "core-terminals-stalled-restart-failed",
+                reason = reason.to_string()
+            ),
+            now,
+        ),
+    }
+}
+
+fn notice(title: String, body: String, now: Instant) -> Notice {
+    use sheprd_client::protocol::{SemanticNotification, SemanticNotificationKind};
     let notification = SemanticNotification {
         kind: SemanticNotificationKind::NeedsAttention,
         title: title.clone(),

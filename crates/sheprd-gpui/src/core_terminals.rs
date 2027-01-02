@@ -58,6 +58,7 @@ mod sidebar;
 mod space_left;
 mod spaces;
 mod split;
+mod stall;
 mod start;
 mod starting;
 pub(crate) mod t3;
