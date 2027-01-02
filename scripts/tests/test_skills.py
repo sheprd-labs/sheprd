@@ -75,7 +75,7 @@ import runpy, sys
 from pathlib import Path
 def observe(event, args):
     if event == "os.rename" and args[1] == sys.argv[2]:
-        assert Path(args[0]).parent.parent == Path(args[1]).parent
+        assert Path(args[0]).parent.parent == Path(args[1]).parent / ".sheprd-backups"
 sys.addaudithook(observe)
 runpy.run_path(sys.argv[1], run_name="__main__")
 """
@@ -185,6 +185,9 @@ for request in json.load(sys.stdin):
         first = self.plan()
         self.invoke(self.remote, "install", **first)
         (self.src / "SKILL.md").write_text("v2")
+        # Fill the root before the crash. Recovery must not need an extra slot.
+        for i in range(1023):
+            (self.dst.parent / f".other-{i}").touch()
         # Stop the actual process immediately before publishing the stage.
         driver = """
 import os, runpy, sys
@@ -207,6 +210,13 @@ runpy.run_path(sys.argv[1], run_name="__main__")
         self.assertIn("Interrupted", self.invoke(self.remote, "install", fail=True, **first))
         self.assertEqual((self.dst / "SKILL.md").read_text(), "new host edit")
         self.assertEqual(saved.read_text(), "v1")
+        # Preserve the intervening edit elsewhere, then perform documented recovery.
+        self.dst.rename(self.remote / "host-edit")
+        saved.parent.rename(self.dst)
+        self.assertEqual(self.scan(self.remote)["my-skill"]["digest"], first["digest"])
+        self.invoke(self.remote, "install", **self.plan(first["digest"]))
+        self.assertEqual((self.dst / "SKILL.md").read_text(), "v2")
+        self.assertEqual((self.remote / "host-edit/SKILL.md").read_text(), "new host edit")
 
     def test_managed_skill_at_either_end_is_protected(self):
         name = "herdr-gpui-browser"

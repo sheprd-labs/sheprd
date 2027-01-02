@@ -229,14 +229,16 @@ def install(name, request):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_recovery()
-        # Measure before creating the stage so it never consumes a catalog slot.
         budget = capacity()
         for entry in folders(replacing=name):
             try:
                 bundle(entry, budget, measure=True)
             except (ValueError, OSError):
                 continue  # Same unsupported folders as inventory().
-        with tempfile.TemporaryDirectory(dir=ROOT, prefix=".incoming-") as work:
+        # Stages stay on the skills mount, under the one reserved root entry.
+        # Even a killed process cannot consume a slot needed to restore a skill.
+        directory(MOUNT_BACKUPS, True)
+        with tempfile.TemporaryDirectory(dir=MOUNT_BACKUPS, prefix=".incoming-") as work:
             stage = Path(work) / name
             stage.mkdir(mode=0o700)
             files = request["files"]

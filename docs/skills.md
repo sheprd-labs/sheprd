@@ -29,6 +29,11 @@ If both exist, compare them first and move the pending folder to a safe
 backup location outside `.pending`. Refresh once the pending directory is
 empty. Sheprd never chooses between those versions for you.
 
+Temporary copies live under `~/.agents/skills/.sheprd-backups/.incoming-*`.
+A hard interruption can leave a temporary copy there. It does not count
+toward the catalog limit or prevent recovery. Once all transfers have
+stopped, you can inspect and remove leftover temporary copies.
+
 Ready means the folder matches, including executable bits. For bloodshot-short
 Sheprd also checks for macOS, FFmpeg, ffprobe, rsync, and an executable
 scripts/bloodshot in the BLOODSHOT checkout or ~/code/bloodshot. The host's
