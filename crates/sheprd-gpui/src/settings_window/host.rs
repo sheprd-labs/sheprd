@@ -169,6 +169,7 @@ impl Section {
                 | Self::Sound
                 | Self::Labs
                 | Self::Configuration
+                | Self::ConfigFile
         )
     }
 }
@@ -354,6 +355,7 @@ impl SettingsWindow {
             }
         }
         self.sync_appearance(cx);
+        self.refresh_config_file(cx);
         cx.notify();
     }
 

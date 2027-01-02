@@ -4,7 +4,7 @@
 use super::{Context, Output, not_running, refused, settings};
 use crate::{
     cli::control::ConfigCommand,
-    config::{Config, Setting, daemon_config_path, parse_value},
+    config::{Config, Problem, Quotes, Setting, Trouble, daemon_config_path, parse_value},
     control::{
         ErrorCode,
         protocol::{
@@ -128,9 +128,20 @@ fn list(mut settings: Vec<Setting>, query: &str) -> crate::Result<Output> {
 /// app does not have. Problems are an error, so the exit status is 1.
 fn check(context: &Context) -> crate::Result<Output> {
     let mut problems = Vec::new();
+    let text = Config::overrides().unwrap_or_default();
+    let found = Config::problems(&text);
+    problems.extend(found.iter().map(|problem| described(problem, &text)));
     match Config::check_files() {
-        Ok(config) => problems.extend(config.diagnostic()),
-        Err(error) => problems.push(error.to_string()),
+        Ok(mut config) => {
+            // Each is among the problems, with its line.
+            if !found.is_empty() {
+                config.unknown_keys.clear();
+            }
+            problems.extend(config.diagnostic());
+        }
+        // Said already, unless it is not about the overrides file's text.
+        Err(error) if !found.iter().any(Problem::is_error) => problems.push(error.to_string()),
+        Err(_) => {}
     }
     let fonts_checked = match settings(context, SettingsOp::CheckConfig) {
         Ok(Reply::Config { missing_fonts }) => {
@@ -174,6 +185,24 @@ fn check(context: &Context) -> crate::Result<Output> {
         ErrorCode::Failed,
         format!("{}{fonts}", problems.join("\n")),
     ))
+}
+
+/// A problem as compilers print them: the file, the line, and what is wrong.
+fn described(problem: &Problem, text: &str) -> String {
+    let what = match &problem.trouble {
+        Trouble::Syntax(error) => error.clone(),
+        Trouble::Refused(crate::Error::Toml(error)) => error.message().to_owned(),
+        Trouble::Refused(error) => error.to_string(),
+        Trouble::Quotes(Quotes::AroundNumber) => "needs a number, without quotes".into(),
+        Trouble::Quotes(Quotes::AroundSwitch) => "needs true or false, without quotes".into(),
+        Trouble::Quotes(Quotes::Missing) => "needs quotes around the value".into(),
+        Trouble::Unknown { key, meant, .. } => match meant {
+            Some(name) => format!("no setting {key}; did you mean {name}?"),
+            None => format!("no setting {key}"),
+        },
+    };
+    let line = problem.line(text) + 1;
+    format!("{LOCAL}:{line}: {}", what.trim())
 }
 
 #[cfg(test)]

@@ -98,3 +98,79 @@ fn values_out_of_range_point_at_their_setting() {
     assert!(matches!(found[0].trouble, Trouble::Refused(_)));
     assert_eq!(found[0].line(text), 2);
 }
+
+#[test]
+fn two_settings_refused_alike_are_told_apart() {
+    let text = "[terminal]\nsize = 1000\n\n[sidebar]\nsize = \"big\"\n\n[tabs]\nsize = \"huge\"\n";
+    let found = problems(text);
+    let lines: Vec<_> = found.iter().map(|found| found.line(text)).collect();
+    assert_eq!(lines, [1, 4, 7], "{found:?}");
+}
+
+#[test]
+fn the_whole_file_is_replaced_only_when_it_loads_and_nobody_changed_it() -> anyhow::Result<()> {
+    let temp = TempDirectory::new()?;
+    let local = temp.0.join("config-gpui.local.toml");
+    let daemon = temp.0.join("absent.toml");
+    fs::write(&local, "theme = \"Nord\"\n")?;
+    let replace = |text, over| Config::replace_overrides_at(&local, &daemon, text, over);
+
+    assert!(replace("theme = 3\n", "theme = \"Nord\"\n").is_err());
+    assert!(matches!(
+        replace("theme = \"Dracula\"\n", "theme = \"Gruvbox\"\n"),
+        Err(crate::Error::Settings(Error::ChangedElsewhere))
+    ));
+    assert_eq!(fs::read_to_string(&local)?, "theme = \"Nord\"\n");
+
+    // A name nobody knows is only a warning.
+    let text = "# Mine\ntheme = \"Dracula\"\nzzzz = 1\n";
+    replace(text, "theme = \"Nord\"\n")?;
+    assert_eq!(fs::read_to_string(&local)?, text);
+    Ok(())
+}
+
+#[test]
+fn a_setting_is_taken_out_with_its_empty_section() {
+    let text = "theme = \"Nord\"\n\n[terminal]\nsize = 16\n";
+    let without = Config::text_without(text, "terminal.size").unwrap_or_default();
+    assert!(!without.contains("terminal"), "{without}");
+    assert!(without.contains("theme = \"Nord\""), "{without}");
+    assert_eq!(Config::text_without(text, "terminal.family"), None);
+    assert_eq!(Config::text_without("[broken", "terminal.size"), None);
+}
+
+#[test]
+fn problems_in_a_list_are_each_found_in_their_own_entry() {
+    let text = r#"[[chat.mirrors]]
+pane = "1"
+endpoint = "0123456789abcdef0123456789abcdef"
+hosst = "x"
+
+[[chat.mirrors]]
+pane = "2"
+
+[[chat.mirrors]]
+pane = 3
+endpoint = "0123456789abcdef0123456789abcdef"
+
+[[chat.mirrors]]
+pane = "4"
+endpoint = "0123456789abcdef0123456789abcdef"
+"#;
+    let found = problems(text);
+    let lines: Vec<_> = found.iter().map(|found| found.line(text)).collect();
+    // The second lacks its endpoint, so the whole entry is at fault.
+    assert_eq!(lines, [3, 5, 9], "{found:?}");
+    match &found[0].trouble {
+        Trouble::Unknown { key, meant, .. } => {
+            assert_eq!(key, "chat.mirrors.0.hosst");
+            assert_eq!(meant.as_deref(), Some("host"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(found[1].trouble, Trouble::Refused(_)));
+    assert!(matches!(found[2].trouble, Trouble::Quotes(Quotes::Missing)));
+    let fixed = fixed(text, &found);
+    assert!(fixed.contains("\nhost = \"x\"\n"), "{fixed}");
+    assert!(fixed.contains("\npane = \"3\"\n"), "{fixed}");
+}

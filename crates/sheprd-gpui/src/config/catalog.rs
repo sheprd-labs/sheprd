@@ -52,12 +52,16 @@ impl Config {
 
 // Never put a credential in either output format, including one inside an
 // array of tables. The code server URL can carry its token in the query.
-fn sensitive(key: &str, value: &Value) -> bool {
+pub(crate) fn secret_key(key: &str) -> bool {
     let name = key.rsplit('.').next().unwrap_or(key);
-    if matches!(key, "chat.env" | "code.url")
+    matches!(key, "chat.env" | "code.url")
+        || key.starts_with("chat.env.")
         || matches!(name, "session" | "webid")
-        || (!value.is_bool() && sheprd_traces::redact::secret_name(name))
-    {
+        || sheprd_traces::redact::secret_name(name)
+}
+
+fn sensitive(key: &str, value: &Value) -> bool {
+    if !value.is_bool() && secret_key(key) {
         return true;
     }
     match value {

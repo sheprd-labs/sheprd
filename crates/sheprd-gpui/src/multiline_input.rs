@@ -9,13 +9,12 @@ use std::ops::Range;
 
 use gpui::{
     Bounds, ContentMask, Context, CursorStyle, FocusHandle, MouseButton, Pixels, Point, Role,
-    ScrollDelta, ScrollEvent, SharedString, TextAlign, TextRun, UnderlineStyle, Window, canvas,
-    div, fill, point, prelude::*, px, rgb, size,
+    ScrollDelta, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, fill, point,
+    prelude::*, px, rgb, size,
 };
 
 use crate::{
     actions,
-    caret::Carets,
     config::{Config, FontConfig, Theme},
     direction,
     fonts::StyledFont,
@@ -86,6 +85,8 @@ pub struct MultilineInput {
     waiting: Option<Names>,
     /// How the field shows a file's source, for an owner that edits one.
     code: Option<Box<CodeLook>>,
+    /// The text `code` fits, to tell an edit from.
+    code_text: String,
     /// The scroll observers last heard of, while the field shows source.
     laid_scroll: Option<Pixels>,
 }
@@ -128,6 +129,7 @@ impl MultilineInput {
             landing: None,
             waiting: None,
             code: None,
+            code_text: String::new(),
             laid_scroll: None,
         }
     }
@@ -350,6 +352,7 @@ impl MultilineInput {
 
     fn did_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         let changed = self.settle_names(true) || changed;
+        self.move_code();
         self.goal_x = None;
         self.reveal_caret = true;
         self.lines_stale = true;

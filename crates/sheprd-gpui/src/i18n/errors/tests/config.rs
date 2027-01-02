@@ -72,6 +72,7 @@ fn every_config_variant_has_a_message() {
         Error::UnknownKeys(vec!["colour".into()]),
         Error::UnknownKeys(vec!["colour".into(), "fnot.size".into()]),
         Error::UnknownLayout("columns".into()),
+        Error::ChangedElsewhere,
     ]);
 }
 

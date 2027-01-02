@@ -41,13 +41,57 @@ impl CodeLook {
         self.rooms.get(&line).copied().unwrap_or_default()
     }
 
-    /// The inks that still fit `text`. The owner works them out apart from
-    /// typing, so they can be a moment older than the text.
-    fn fitting<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (Range<usize>, Ink)> + 'a {
+    /// Moves the inks with the edit that made `before` into `after`. The owner
+    /// works them out apart from typing, and what is hidden must stay so until
+    /// it has: an edit at or in a hidden stretch is hidden with it.
+    fn follow(&mut self, before: &str, after: &str, caret: usize) {
+        let (replaced, added) = edited(before, after, caret);
+        let shift = |at: usize| at - replaced.len() + added;
+        for (range, ink) in &mut self.inks {
+            if range.end < replaced.start {
+                continue;
+            }
+            *range = if range.start > replaced.end {
+                shift(range.start)..shift(range.end)
+            } else if *ink == Ink::Hidden {
+                range.start.min(replaced.start)..shift(range.end.max(replaced.end))
+            } else if range.end == replaced.start {
+                continue;
+            } else if range.start == replaced.end {
+                shift(range.start)..shift(range.end)
+            } else {
+                0..0
+            };
+        }
+        self.fit(after);
+    }
+
+    /// Makes the inks fit `text`, in order and apart. Colours that do not are
+    /// dropped; what is hidden grows to whole characters instead, and wins.
+    pub(super) fn fit(&mut self, text: &str) {
+        let mut hidden: Vec<Range<usize>> = Vec::new();
+        for (range, ink) in &self.inks {
+            if *ink != Ink::Hidden {
+                continue;
+            }
+            let range = text.floor_char_boundary(range.start)..text.ceil_char_boundary(range.end);
+            match hidden.last_mut() {
+                Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+                _ if range.is_empty() => {}
+                _ => hidden.push(range),
+            }
+        }
+        self.inks.retain(|(range, ink)| {
+            *ink != Ink::Hidden
+                && !range.is_empty()
+                && text.get(range.clone()).is_some()
+                && !hidden
+                    .iter()
+                    .any(|hidden| hidden.start < range.end && range.start < hidden.end)
+        });
         self.inks
-            .iter()
-            .filter(|(range, _)| text.get(range.clone()).is_some())
-            .cloned()
+            .extend(hidden.into_iter().map(|range| (range, Ink::Hidden)));
+        self.inks.sort_by_key(|(range, _)| range.start);
     }
 
     pub(super) fn runs(
@@ -59,11 +103,14 @@ impl CodeLook {
         let marked = marked.unwrap_or(0..0);
         let mut cuts = vec![0, text.len()];
         cuts.extend([marked.start.min(text.len()), marked.end.min(text.len())]);
-        let inks: Vec<_> = self.fitting(text).collect();
-        cuts.extend(inks.iter().flat_map(|(range, _)| [range.start, range.end]));
+        cuts.extend(
+            self.inks
+                .iter()
+                .flat_map(|(range, _)| [range.start, range.end]),
+        );
         cuts.sort_unstable();
         cuts.dedup();
-        let mut inks = inks.into_iter().peekable();
+        let mut inks = self.inks.iter().peekable();
         cuts.windows(2)
             .map(|cut| {
                 while inks.next_if(|(range, _)| range.end <= cut[0]).is_some() {}
@@ -89,14 +136,57 @@ impl CodeLook {
     }
 }
 
+/// Where two texts differ: the bytes of the first, and how many took their
+/// place in the second. The edit that left the caret at `caret` ends there
+/// when that explains it: in `aa`, either `a` may be the new one.
+fn edited(before: &str, after: &str, caret: usize) -> (Range<usize>, usize) {
+    let (before, after) = (before.as_bytes(), after.as_bytes());
+    let alike = |kept: usize, most: usize| {
+        before[..before.len() - kept]
+            .iter()
+            .rev()
+            .zip(after[..after.len() - kept].iter().rev())
+            .take(most)
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    let end = alike(0, after.len() - caret);
+    let start = before[..before.len() - end]
+        .iter()
+        .zip(&after[..after.len() - end])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let left = before.len().min(after.len()) - end - start;
+    let end = end + alike(end, left);
+    (start..before.len() - end, after.len() - end - start)
+}
+
 impl MultilineInput {
+    /// Keeps the look on what it is about after an edit, until the owner sets
+    /// the next one.
+    pub(super) fn move_code(&mut self) {
+        if let Some(code) = &mut self.code
+            && self.code_text != self.edit.text
+        {
+            code.follow(&self.code_text, &self.edit.text, self.edit.cursor);
+            self.code_text.clone_from(&self.edit.text);
+        }
+    }
+
     /// Shows the text as source. Unchanged is a no-op.
-    pub(crate) fn set_code(&mut self, look: CodeLook, cx: &mut Context<Self>) {
+    pub(crate) fn set_code(&mut self, mut look: CodeLook, cx: &mut Context<Self>) {
+        look.fit(&self.edit.text);
         if self.code.as_deref() != Some(&look) {
             self.code = Some(Box::new(look));
+            self.code_text.clone_from(&self.edit.text);
             self.lines_stale = true;
             cx.notify();
         }
+    }
+
+    /// What a screen reader calls the field, which has no placeholder.
+    pub(crate) fn set_label(&mut self, label: String) {
+        self.label = Some(label.into());
     }
 
     /// Selects `range` and scrolls it into view.
@@ -128,12 +218,10 @@ impl MultilineInput {
     pub(super) fn spoken_text(&self) -> SharedString {
         let mut text = self.edit.text.clone();
         if let Some(code) = &self.code {
-            let hidden: Vec<_> = code
-                .fitting(&self.edit.text)
-                .filter(|(_, ink)| *ink == Ink::Hidden)
-                .collect();
-            for (range, _) in hidden.into_iter().rev() {
-                text.replace_range(range, "•••");
+            for (range, ink) in code.inks.iter().rev() {
+                if *ink == Ink::Hidden {
+                    text.replace_range(range.clone(), "•••");
+                }
             }
         }
         text.into()
@@ -177,7 +265,11 @@ impl MultilineInput {
             return;
         }
         let same = self.lines.as_ref().is_some_and(|old| {
-            old.len() == shape.len() && old.iter().zip(shape).all(|(old, new)| old.top == new.top)
+            old.len() == shape.len()
+                && old.iter().zip(shape).all(|(old, new)| {
+                    // The last line has none below for its rows to move.
+                    old.top == new.top && old.rows.len() == new.rows.len()
+                })
         }) && self.laid_scroll == Some(self.scroll);
         if !same {
             self.laid_scroll = Some(self.scroll);
@@ -238,9 +330,9 @@ impl MultilineInput {
                 let _ = number.paint(at, line_height, TextAlign::Left, None, window, cx);
             }
             let cover = rgb(self.theme.active);
-            for (range, ink) in code.fitting(&self.edit.text) {
-                if ink == Ink::Hidden {
-                    self.paint_cover(range, cover, shape, bounds, window);
+            for (range, ink) in &code.inks {
+                if *ink == Ink::Hidden {
+                    self.paint_cover(range.clone(), cover, shape, bounds, window);
                 }
             }
         });

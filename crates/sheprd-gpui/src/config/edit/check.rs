@@ -15,6 +15,8 @@ use toml_edit::{Document, Item, TableLike};
 const MAX_TEXT: usize = 256 * 1024;
 /// The most refused settings looked for, each costing some dozen loads.
 const MAX_REFUSED: usize = 20;
+/// The longest list looked into, as each entry may cost a load.
+const MAX_ENTRIES: usize = 64;
 
 /// What to change, and how the change reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,8 +114,8 @@ impl Config {
             }
         };
         let root = document.as_table();
-        let (mut problems, accepted) = refused(whole, root, &base);
-        problems.extend(unknown(&accepted, root, &base));
+        let (mut problems, accepted, taken) = refused(whole, root, &base);
+        problems.extend(unknown(&accepted, &taken, root, &base));
         problems.sort_by_key(|problem| problem.range.start);
         problems
     }
@@ -126,26 +128,69 @@ impl Config {
     }
 }
 
+/// The entries taken out of lists, by their paths in the text. The ones after
+/// them have moved up since.
+#[derive(Default)]
+struct Taken(Vec<Vec<String>>);
+
+impl Taken {
+    /// Where in the text `path` of what is left was.
+    fn written(&self, path: &[String]) -> Vec<String> {
+        let mut written: Vec<String> = Vec::new();
+        for name in path {
+            let mut gone: Vec<usize> = self
+                .0
+                .iter()
+                .filter_map(|entry| {
+                    let (index, list) = entry.split_last()?;
+                    (list == written).then(|| index.parse().ok())?
+                })
+                .collect();
+            gone.sort_unstable();
+            written.push(match name.parse::<usize>() {
+                Ok(index) if !gone.is_empty() => gone
+                    .into_iter()
+                    .fold(index, |index, gone| index + usize::from(gone <= index))
+                    .to_string(),
+                _ => name.clone(),
+            });
+        }
+        written
+    }
+
+    /// Takes what is at `path` out of `whole`.
+    fn take(&mut self, whole: &Table, path: &[String]) -> Table {
+        if let Some((_, parents)) = path.split_last()
+            && value_at(whole, parents).is_some_and(Value::is_array)
+        {
+            self.0.push(self.written(path));
+        }
+        without(whole, path)
+    }
+}
+
 /// The settings that keep `whole` from loading, and the rest, which loads
 /// unless more was wrong than is looked for.
-fn refused(mut whole: Table, root: &dyn TableLike, base: &Daemon) -> (Vec<Problem>, Table) {
+fn refused(mut whole: Table, root: &dyn TableLike, base: &Daemon) -> (Vec<Problem>, Table, Taken) {
     let mut problems = Vec::new();
+    let mut taken = Taken::default();
     while problems.len() < MAX_REFUSED
         && let Some(error) = refusal(&whole, base)
     {
         let path = at_fault(&whole, &error, base);
-        let place = locate(root, &path);
+        let written = taken.written(&path);
+        let place = locate(root, &written);
         if let Some(names) = accepted_names(&error)
             && place.found
         {
             problems.push(misnamed(
-                &path,
+                &written,
                 place,
                 names.iter().map(String::as_str),
                 root,
                 true,
             ));
-            whole = without(&whole, &path);
+            whole = taken.take(&whole, &path);
             continue;
         }
         let quotes = value_at(&whole, &path)
@@ -153,7 +198,7 @@ fn refused(mut whole: Table, root: &dyn TableLike, base: &Daemon) -> (Vec<Proble
             .filter(|(_, value)| {
                 let mut changed = whole.clone();
                 replace(&mut changed, &path, value.clone())
-                    && refusal(&only(&changed, &path), base).is_none()
+                    && refusal(&only(&changed, entry_of(&whole, &path)), base).is_none()
             });
         let (trouble, fix) = match quotes {
             Some((quotes, value)) => (
@@ -173,13 +218,14 @@ fn refused(mut whole: Table, root: &dyn TableLike, base: &Daemon) -> (Vec<Proble
         if path.is_empty() {
             break;
         }
-        whole = without(&whole, &path);
+        // An entry short of one of its fields would be refused for that.
+        whole = taken.take(&whole, entry_of(&whole, &path));
     }
-    (problems, whole)
+    (problems, whole, taken)
 }
 
 /// The names in `accepted` that no setting has.
-fn unknown(accepted: &Table, root: &dyn TableLike, base: &Daemon) -> Vec<Problem> {
+fn unknown(accepted: &Table, taken: &Taken, root: &dyn TableLike, base: &Daemon) -> Vec<Problem> {
     let Ok(config) = Config::parse_over(&accepted.to_string(), base) else {
         return Vec::new();
     };
@@ -188,6 +234,7 @@ fn unknown(accepted: &Table, root: &dyn TableLike, base: &Daemon) -> Vec<Problem
         .into_iter()
         .map(|key| {
             let path: Vec<String> = key.split('.').map(str::to_owned).collect();
+            let path = taken.written(&path);
             let place = locate(root, &path);
             let prefix: String = path[..path.len() - 1]
                 .iter()
@@ -201,6 +248,15 @@ fn unknown(accepted: &Table, root: &dyn TableLike, base: &Daemon) -> Vec<Problem
         .collect()
 }
 
+/// What `error` says, without where: that is a place in the part of the file
+/// that was loaded, which differs between the parts compared here.
+fn said(error: &crate::Error) -> String {
+    match error {
+        crate::Error::Toml(error) => error.message().to_owned(),
+        error => error.to_string(),
+    }
+}
+
 fn refusal(table: &Table, base: &Daemon) -> Option<crate::Error> {
     Config::load_over(&table.to_string(), base).err()
 }
@@ -208,9 +264,17 @@ fn refusal(table: &Table, base: &Daemon) -> Option<crate::Error> {
 /// The path of the smallest part of `whole` that `error` is about, empty when
 /// it is about the file as a whole.
 fn at_fault(whole: &Table, error: &crate::Error, base: &Daemon) -> Vec<String> {
-    let said = error.to_string();
+    let reason = said(error);
+    // A section refused for what it lacks is at fault itself, not a value in
+    // it, which alone lacks the same.
+    let lacking = reason.starts_with("missing field"); // i18n: data
     let mut path = Vec::new();
-    while let Some(table) = table_at(whole, &path) {
+    loop {
+        let names = match value_at(whole, &path) {
+            _ if path.is_empty() => whole.keys().cloned().collect(),
+            Some(value) => names_in(value),
+            None => break,
+        };
         let child = |name: &String| {
             let mut child = path.clone();
             child.push(name.clone());
@@ -218,15 +282,20 @@ fn at_fault(whole: &Table, error: &crate::Error, base: &Daemon) -> Vec<String> {
         };
         // Refused the same way alone, so its siblings have no part in it.
         // Else it is their mix, which one of them leaving settles.
-        let found = table
-            .keys()
+        let found = names
+            .iter()
+            .filter(|name| {
+                !lacking
+                    || value_at(whole, &child(name))
+                        .is_some_and(|value| value.is_table() || value.is_array())
+            })
             .find(|name| {
                 refusal(&only(whole, &child(name)), base)
-                    .is_some_and(|error| error.to_string() == said)
+                    .is_some_and(|error| said(&error) == reason)
             })
             .or_else(|| {
-                table
-                    .keys()
+                names
+                    .iter()
                     .find(|name| refusal(&without(whole, &child(name)), base).is_none())
             });
         match found {
@@ -237,54 +306,87 @@ fn at_fault(whole: &Table, error: &crate::Error, base: &Daemon) -> Vec<String> {
     path
 }
 
-fn table_at<'a>(whole: &'a Table, path: &[String]) -> Option<&'a Table> {
-    path.iter()
-        .try_fold(whole, |table, name| table.get(name)?.as_table())
+/// The list entry `path` is in, which loads only as a whole, or `path` itself
+/// outside of lists.
+fn entry_of<'a>(whole: &Table, path: &'a [String]) -> &'a [String] {
+    (1..path.len())
+        .rev()
+        .find(|depth| value_at(whole, &path[..*depth]).is_some_and(Value::is_array))
+        .map_or(path, |depth| &path[..=depth])
+}
+
+/// The names of the settings in a section, or the places in a list of them. A
+/// list of plain values is a single value.
+fn names_in(value: &Value) -> Vec<String> {
+    match value {
+        Value::Table(table) => table.keys().cloned().collect(),
+        Value::Array(list) if list.len() <= MAX_ENTRIES && list.iter().all(Value::is_table) => {
+            (0..list.len()).map(|index| index.to_string()).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn value_at<'a>(whole: &'a Table, path: &[String]) -> Option<&'a Value> {
-    let (last, parents) = path.split_last()?;
-    table_at(whole, parents)?.get(last)
+    let (first, rest) = path.split_first()?;
+    rest.iter()
+        .try_fold(whole.get(first)?, |value, name| match value {
+            Value::Table(table) => table.get(name),
+            Value::Array(list) => list.get(name.parse::<usize>().ok()?),
+            _ => None,
+        })
 }
 
 /// `whole` with nothing but the value at `path`.
 fn only(whole: &Table, path: &[String]) -> Table {
-    let mut alone = Table::new();
-    if let Some(value) = value_at(whole, path) {
-        let value = path
-            .iter()
-            .skip(1)
-            .rev()
-            .fold(value.clone(), |value, name| {
-                Value::Table(Table::from_iter([(name.clone(), value)]))
-            });
-        if let Some(first) = path.first() {
-            alone.insert(first.clone(), value);
+    let (Some(value), Some((first, _))) = (value_at(whole, path), path.split_first()) else {
+        return Table::new();
+    };
+    let value = (1..path.len()).rev().fold(value.clone(), |value, depth| {
+        match value_at(whole, &path[..depth]) {
+            Some(Value::Array(_)) => Value::Array(vec![value]),
+            _ => Value::Table(Table::from_iter([(path[depth].clone(), value)])),
         }
-    }
-    alone
+    });
+    Table::from_iter([(first.clone(), value)])
 }
 
 fn without(whole: &Table, path: &[String]) -> Table {
     let mut rest = whole.clone();
-    if let Some((last, parents)) = path.split_last()
-        && let Some(table) = parent_mut(&mut rest, parents)
-    {
-        table.remove(last);
+    match path {
+        [] => {}
+        [name] => {
+            rest.remove(name);
+        }
+        [parents @ .., last] => match value_at_mut(&mut rest, parents) {
+            Some(Value::Table(table)) => {
+                table.remove(last);
+            }
+            Some(Value::Array(list)) => {
+                if let Ok(index) = last.parse::<usize>()
+                    && index < list.len()
+                {
+                    list.remove(index);
+                }
+            }
+            _ => {}
+        },
     }
     rest
 }
 
 fn replace(whole: &mut Table, path: &[String], value: Value) -> bool {
-    path.split_last()
-        .and_then(|(last, parents)| parent_mut(whole, parents)?.insert(last.clone(), value))
-        .is_some()
+    value_at_mut(whole, path).map(|old| *old = value).is_some()
 }
 
-fn parent_mut<'a>(whole: &'a mut Table, parents: &[String]) -> Option<&'a mut Table> {
-    parents
-        .iter()
-        .try_fold(whole, |table, name| table.get_mut(name)?.as_table_mut())
+fn value_at_mut<'a>(whole: &'a mut Table, path: &[String]) -> Option<&'a mut Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter()
+        .try_fold(whole.get_mut(first)?, |value, name| match value {
+            Value::Table(table) => table.get_mut(name),
+            Value::Array(list) => list.get_mut(name.parse::<usize>().ok()?),
+            _ => None,
+        })
 }
 
 /// `value` with its quotes taken off or put on, when that makes sense of it.
@@ -386,8 +488,8 @@ fn locate(root: &dyn TableLike, path: &[String]) -> Place {
 
 /// The names a section takes, when `error` is that it has no such setting.
 fn accepted_names(error: &crate::Error) -> Option<Vec<String>> {
-    let said = error.to_string();
-    let (_, rest) = said.split_once("unknown field `")?;
+    let said = said(error);
+    let (_, rest) = said.split_once("unknown field `")?; // i18n: data
     // Names are between the odd backticks: `taken`, expected one of `a`, `b`.
     Some(
         rest.split('`')

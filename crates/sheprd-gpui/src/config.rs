@@ -94,6 +94,7 @@ pub use agents_placement::AgentsPlacement;
 pub use automations::AutomationsConfig;
 pub use backdrop::{Backdrop, Material};
 pub(crate) use catalog::Setting;
+pub(crate) use catalog::secret_key;
 pub use chat::{
     ChatAgents, ChatLauncher, ChatLayoutMode, ChatRailMode, ComponentLook, HtmlRender, PiProgram,
 };
@@ -109,7 +110,7 @@ pub(crate) use devices::{DeviceSettings, KeybindingSource};
 pub use edge_light::EdgeLight;
 #[cfg(test)]
 use edit::Layer;
-pub(crate) use edit::{Problem, Quotes, Trouble, parse_value};
+pub(crate) use edit::{Fix, Outline, Part, Problem, Quotes, Trouble, parse_value};
 pub(crate) use error::{Error, ThemeParseError};
 pub use features::{Feature, Features};
 use files::write_config;

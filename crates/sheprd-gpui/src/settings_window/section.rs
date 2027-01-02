@@ -259,6 +259,7 @@ pub(super) enum Section {
     CommitSigning,
     Labs,
     Configuration,
+    ConfigFile,
 }
 
 impl Section {
@@ -273,6 +274,7 @@ impl Section {
             Self::Roles => "roles",
             Self::TextShortcuts => "text-shortcuts",
             Self::Skills => "skills",
+            Self::ConfigFile => "config-file",
             _ => self
                 .message()
                 .strip_prefix("settings-section-")
@@ -314,6 +316,7 @@ impl Section {
         Self::CommitSigning,
         Self::Labs,
         Self::Configuration,
+        Self::ConfigFile,
     ];
 
     /// The top-level sidebar [`Pane`] that owns this section.
@@ -340,7 +343,7 @@ impl Section {
             Self::Vault => Pane::Vault,
             Self::CommitSigning => Pane::CommitSigning,
             Self::Labs => Pane::Labs,
-            Self::Configuration => Pane::Configuration,
+            Self::Configuration | Self::ConfigFile => Pane::Configuration,
         }
     }
 
@@ -388,6 +391,7 @@ impl Section {
             Self::CommitSigning => "settings-signing-section",
             Self::Labs => "settings-section-labs",
             Self::Configuration => "settings-section-configuration",
+            Self::ConfigFile => "config-file-section",
         }
     }
 
@@ -422,6 +426,7 @@ impl Section {
             Self::CommitSigning => "settings-signing-lead",
             Self::Labs => "settings-lead-labs",
             Self::Configuration => "settings-lead-configuration",
+            Self::ConfigFile => "config-file-lead",
             Self::Tabs | Self::Notifications => return None,
             Self::Sound => "settings-sound-lead",
         };
@@ -462,6 +467,7 @@ impl Section {
             Self::CommitSigning => "icons/signature.svg",
             Self::Labs => "icons/sparkles.svg",
             Self::Configuration => "icons/file.svg",
+            Self::ConfigFile => "icons/pencil.svg",
         }
     }
 

@@ -10,6 +10,7 @@ impl Localize for Error {
     fn localize(&self) -> String {
         match self {
             // keep-sorted start
+            Self::ChangedElsewhere => fl!("error-config-changed-elsewhere"),
             Self::DeviceTheme { device, source } => fl!(
                 "error-config-device-theme",
                 device = device.as_str(),

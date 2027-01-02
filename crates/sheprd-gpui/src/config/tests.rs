@@ -57,6 +57,7 @@ mod migration;
 mod missing_fonts;
 mod notification_settings;
 mod omarchy_theme;
+mod outline;
 mod preferences;
 mod prometheus;
 mod px0;

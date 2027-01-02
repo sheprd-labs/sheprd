@@ -1,6 +1,7 @@
 //! Configuration: the files behind these settings, and reload.
 // i18n: migrated
 use super::{SettingsWindow, ui};
+use crate::settings_window::Section;
 use crate::{
     i18n::fl,
     remote::{Health, Supervisor},
@@ -63,6 +64,19 @@ impl SettingsWindow {
                 &fl!("settings-configuration-section-files"),
                 None,
             ))
+            .child({
+                let unsaved = self
+                    .config_file_edited(cx)
+                    .then(|| fl!("config-file-unsaved"));
+                ui::flush_card(theme).mb(px(10.)).child(self.drill_row(
+                    "config-file",
+                    Section::ConfigFile,
+                    unsaved,
+                    true,
+                    true,
+                    cx,
+                ))
+            })
             .child(
                 ui::card(theme)
                     .child(

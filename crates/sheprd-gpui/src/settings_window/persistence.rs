@@ -324,6 +324,8 @@ impl SettingsWindow {
             }
             Err(error) => self.error = Some(fl!("settings-error-reload", error = error.localize())),
         }
+        // Also when the file does not load: that is when it needs an edit.
+        self.refresh_config_file(cx);
         // Appearance or system contrast may have changed while the loader was
         // running. Re-resolve mismatched contrast or Follow Herdr against the
         // current OS state.
@@ -505,6 +507,7 @@ impl SettingsWindow {
                 let sidebar_saved = this.finish_sidebar_save(sidebar_save, saved.is_ok(), cx);
                 this.finish_px0_save(saved.is_ok(), cx);
                 this.finish_chat_env_save(saved.is_ok(), cx);
+                this.finish_config_file_save(saved.is_ok(), cx);
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 this.finish_external_mcp_save(saved.is_ok(), cx);
                 this.apply_loaded(loaded, cx);

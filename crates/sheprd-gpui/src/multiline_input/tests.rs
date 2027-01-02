@@ -3,6 +3,7 @@
 use super::*;
 use gpui::{Entity, Modifiers, TestAppContext, TouchPhase, VisualTestContext};
 
+mod code;
 mod composition;
 mod resize;
 mod scrolling;
