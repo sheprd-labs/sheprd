@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import textwrap
 import unittest
 
 
@@ -518,6 +520,43 @@ class CiPolicy(unittest.TestCase):
             "        run: echo \"CARGO_BUILD_JOBS=1\" >> \"$GITHUB_ENV\"\n",
             checks,
         )
+
+    def test_small_self_hosted_linux_memory_limit(self):
+        match = re.search(
+            r"- name: Limit build jobs on small self-hosted Linux VMs\n"
+            r"        if: runner\.environment == 'self-hosted' && runner\.os == 'Linux'\n"
+            r"        run: \|\n((?:          .+\n)+)",
+            JOBS["checks"],
+        )
+        self.assertIsNotNone(match)
+        script = textwrap.dedent(match[1])
+        self.assertIn("/proc/meminfo", script)
+        cases = (
+            ("below_8_gib", f"MemTotal:       {8 * 1024 * 1024} kB\n", "CARGO_BUILD_JOBS=1\n"),
+            ("just_below_12_gib", f"MemTotal:       {12 * 1024 * 1024 - 1} kB\n", "CARGO_BUILD_JOBS=1\n"),
+            ("at_12_gib", f"MemTotal:       {12 * 1024 * 1024} kB\n", ""),
+            ("above_18_gib", f"MemTotal:       {18 * 1024 * 1024} kB\n", ""),
+            ("missing_memtotal", "MemFree:        1024 kB\n", ""),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            meminfo = tmp_path / "meminfo"
+            github_env = tmp_path / "github_env"
+            patched = script.replace("/proc/meminfo", str(meminfo))
+            for label, content, expected in cases:
+                with self.subTest(case=label):
+                    meminfo.write_text(content)
+                    github_env.write_text("")
+                    env = {**os.environ, "GITHUB_ENV": str(github_env)}
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", patched],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(github_env.read_text(), expected)
 
     def test_windows_jobs_use_fast_build_env(self):
         step = "uses: ./.github/actions/windows-build-env # zizmor: ignore[self-repository]\n"
