@@ -481,6 +481,8 @@ fn oversized_selection_is_refused_instead_of_silently_truncated() {
     assert!(selection.text(&document).is_none());
 }
 
+// Without diagrams, Mermaid source is shown as code and can be selected.
+#[cfg(feature = "diagram")]
 #[test]
 fn ranges_never_include_hidden_preview_or_widget_sources() {
     let (_, prepared, _) = prepare(vec![agent(
