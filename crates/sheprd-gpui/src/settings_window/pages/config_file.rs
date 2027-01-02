@@ -40,6 +40,9 @@ pub(in crate::settings_window) struct ConfigFile {
     reading: Option<Task<()>>,
     /// The text being saved.
     saving: Option<String>,
+    /// What another computer's file held before the saves still on their way
+    /// there. Until they arrive the edits are kept as if not saved.
+    unsent: Option<String>,
     show_secrets: bool,
     /// The line the find field is at, or that it found nothing.
     found: Option<Option<usize>>,
@@ -140,7 +143,7 @@ impl SettingsWindow {
     }
 
     /// Whether there are edits to save.
-    pub(super) fn config_file_edited(&self, cx: &App) -> bool {
+    pub(in crate::settings_window) fn config_file_edited(&self, cx: &App) -> bool {
         match (&self.config_file.fields, &self.config_file.saved) {
             (Some(fields), Some(saved)) => fields.text.read(cx).text() != saved,
             _ => {
@@ -275,10 +278,11 @@ impl SettingsWindow {
     /// there are none.
     fn keep_config_draft(&self, cx: &mut Context<Self>) {
         let place = self.place();
-        let draft = self
-            .config_file
-            .saved
+        let page = &self.config_file;
+        let draft = page
+            .unsent
             .as_ref()
+            .or(page.saved.as_ref())
             .filter(|saved| **saved != self.config_file.seen)
             .map(|saved| Draft {
                 text: self.config_file.seen.clone(),
@@ -395,7 +399,7 @@ impl SettingsWindow {
             && !self.busy()
     }
 
-    fn save_config_file(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::settings_window) fn save_config_file(&mut self, cx: &mut Context<Self>) {
         if !self.can_save_config(cx) {
             return;
         }
@@ -420,12 +424,39 @@ impl SettingsWindow {
     ) {
         // The reload that follows reads the file again, which shows a change
         // that kept this one from being saved.
+        // After a failed send the copy of a host's file goes back to what the
+        // host has, without this save.
         if let Some(text) = self.config_file.saving.take()
             && saved
+            && !self.push_failed()
         {
-            self.config_file.saved = Some(text);
+            let sends = self.host.is_some();
+            let page = &mut self.config_file;
+            let before = page.saved.replace(text);
+            if sends && page.unsent.is_none() {
+                page.unsent = before;
+            }
             self.keep_config_draft(cx);
         }
+    }
+
+    /// What was saved reached the host, or did not and is unsaved again.
+    pub(in crate::settings_window) fn config_file_sent(
+        &mut self,
+        arrived: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(before) = self.config_file.unsent.take() {
+            if !arrived {
+                self.config_file.saved = Some(before);
+            }
+            self.keep_config_draft(cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::settings_window) fn config_input(&self) -> Option<Entity<MultilineInput>> {
+        Some(self.config_file.fields.as_ref()?.text.clone())
     }
 
     /// Whether `range` is in the value of a password or token.
