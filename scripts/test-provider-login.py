@@ -95,17 +95,23 @@ def exercise(helper, root, stack):
 
     automatic, state = login("sheprd", "oauth")
     manual, pasted = login("simple")
+
+    def callback(value, expected):
+        with socket.create_connection(("127.0.0.1", 1455), timeout=5) as conn:
+            path = f"/auth/callback?error=access_denied&state={value}"
+            conn.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost:1455\r\n\r\n".encode())
+            with conn.makefile("rb") as reply_file:
+                response = reply_file.read().lower()
+        assert response.startswith(f"http/1.1 {expected} ".encode())
+        assert all(token.lower().encode() not in response for token in states)
+        assert b"cache-control: no-store" in response and b"referrer-policy: no-referrer" in response
+
+    callback(pasted, 400)
     # Simple accepts pasted responses longer than the desktop's 16 KiB limit.
     reply = f"http://localhost:1455/auth/callback?error=access_denied&state={pasted}&padding="
     send(manual, op="callback", input=reply + "x" * 17000)
     finish(manual, "setup", denied=True)
-    with socket.create_connection(("127.0.0.1", 1455), timeout=5) as conn:
-        path = f"/auth/callback?error=access_denied&state={state}"
-        conn.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost:1455\r\n\r\n".encode())
-        with conn.makefile("rb") as reply_file:
-            response = reply_file.read().lower()
-        assert response.startswith(b"http/1.1 200") and state.lower().encode() not in response
-        assert b"cache-control: no-store" in response and b"referrer-policy: no-referrer" in response
+    callback(state, 200)
     finish(automatic, "setup", denied=True)
     again, _ = login("simple", "oauth")
     send(again, op="cancel")

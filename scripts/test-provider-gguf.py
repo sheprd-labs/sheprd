@@ -33,11 +33,13 @@ import struct
 import subprocess
 import sys
 import tempfile
-from threading import Barrier
+from threading import Barrier, Timer
 import time
 import uuid
 
 
+TIMEOUT = 120
+DEADLINE = time.monotonic() + TIMEOUT
 PROFILE = "simple"
 MODEL = dict(backend="GGUF", id="ggml-org/models", filename="tinyllamas/stories260K.gguf")
 DIGEST = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d"
@@ -50,17 +52,31 @@ TOOL_PIECES = ["Before", "```tool_call", '\n{"tool":"read_file",',
 def process(binary, env, *args):
     with subprocess.Popen([binary, *args], env=env, cwd=env["HOME"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        # SIGALRM only interrupts the main thread. Unblock reads in pool
+        # workers too, so executor shutdown can reach the private host cleanup.
+        expired = False
+
+        def expire():
+            nonlocal expired
+            if proc.poll() is None:
+                expired = True
+                proc.kill()
+
+        timer = Timer(max(0, DEADLINE - time.monotonic()), expire)
+        timer.start()
         try:
             yield proc
-        finally:
             proc.stdin.close()
             if args[0] == "moltis-local-host":
                 proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
+            proc.wait(timeout=3)
+        finally:
+            timer.cancel()
+            timer.join()
+            if proc.poll() is None:
                 proc.kill()
-                raise
+            if expired:
+                raise TimeoutError(f"{args[0]} exceeded the GGUF deadline")
 
 
 def send(proc, frame):
@@ -502,7 +518,7 @@ if __name__ == "__main__":
         parser.error("local inference services require Unix")
     os.umask(0o077)
     signal.signal(signal.SIGALRM, deadline_expired)
-    signal.alarm(120)
+    signal.alarm(TIMEOUT)
     if options.synthetic:
         if sys.platform not in ("linux", "darwin"):
             parser.error("offline service process checks require Linux or macOS")

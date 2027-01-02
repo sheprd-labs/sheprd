@@ -43,32 +43,12 @@ fn review(chat: &mut Chat, listener: &TcpListener, prompt: &str) {
 // Use a separate worker subprocess here so killing it cannot merely
 // close the parent's stdin and give the worker a chance to clean up.
 fn crash(root: &Path, listener: &TcpListener, id: &str) {
-    let mut worker = Process(
-        binary(root)
-            .arg("moltis-worker")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut stdin = worker.0.stdin.take().unwrap();
-    let stdout = worker.0.stdout.take().unwrap();
-    let (tx, rx) = crossbeam_channel::bounded(16);
-    let reader = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-                break;
-            };
-            if tx.send(frame).is_err() {
-                break;
-            }
-        }
-    });
+    let (worker, mut stdin) = Worker::start(binary(root));
     let mut send = |frame: Value| {
         writeln!(stdin, "{frame}").unwrap();
         stdin.flush().unwrap()
     };
-    let next = || rx.recv_timeout(WAIT).unwrap();
+    let next = || worker.frame(Instant::now() + WAIT);
     send(
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}),
     );
@@ -128,10 +108,7 @@ fn crash(root: &Path, listener: &TcpListener, id: &str) {
     changed(root, "edited.txt", "changed");
     assert!(!root.join("unapproved.txt").exists());
     unused(listener);
-    worker.0.kill().unwrap();
-    assert!(!worker.0.wait().unwrap().success());
-    drop(rx);
-    reader.join().unwrap();
+    worker.kill();
 }
 
 // Optionally verify downgrade safety using an actual pre-marker binary.
@@ -139,13 +116,8 @@ fn check_downgrade(root: &Path, id: &str) {
     let Some(executable) = std::env::var_os("SHEPRD_ACP_TEST_PREVIOUS_HELPER") else {
         return;
     };
-    let mut child = binary_at(root, executable)
-        .arg("moltis-worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
+    let (worker, mut input) = Worker::start(binary_at(root, executable));
+    let deadline = Instant::now() + WAIT;
     for frame in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}),
         json!({"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":id,"cwd":root,"mcpServers":[]}}),
@@ -153,16 +125,13 @@ fn check_downgrade(root: &Path, id: &str) {
         writeln!(input, "{frame}").unwrap();
     }
     drop(input);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let replies: Vec<_> = serde_json::Deserializer::from_slice(&output.stdout)
-        .into_iter::<Value>()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(replies[0]["id"], 1);
-    assert!(replies[0]["result"].is_object());
-    assert_eq!(replies[1]["id"], 2);
-    assert!(replies[1]["error"].is_object());
+    let init = worker.frame(deadline);
+    assert_eq!(init["id"], 1);
+    assert!(init["result"].is_object());
+    let load = worker.frame(deadline);
+    assert_eq!(load["id"], 2);
+    assert!(load["error"].is_object());
+    worker.expect_success(deadline);
 }
 
 #[test]

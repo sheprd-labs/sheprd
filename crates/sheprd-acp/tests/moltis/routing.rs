@@ -57,7 +57,7 @@ impl Endpoint {
 
 use super::children::permission as decide;
 
-fn rate_limited(listener: &TcpListener) {
+fn rate_limited(listener: &TcpListener) -> Value {
     let (mut stream, body) = request(listener, "POST /v1/chat/completions ");
     assert_eq!(body["stream"], true);
     write!(
@@ -65,6 +65,7 @@ fn rate_limited(listener: &TcpListener) {
         "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
+    body
 }
 
 fn notices(t: &Transcript) -> String {
@@ -283,7 +284,8 @@ fn ordered_fallback_keeps_its_tool_loop_and_does_not_replay_side_effects() {
     assert!(chat.transcript.permissions[0].title.contains("one.txt"));
     assert!(!root.join("one.txt").exists());
     decide(&mut chat, true);
-    let (mut reply, body) = request(&second.listener, "POST /v1/chat/completions ");
+    // The same failure advanced the route before the model answered.
+    let body = rate_limited(&second.listener);
     assert!(
         body["messages"]
             .as_array()
@@ -291,12 +293,6 @@ fn ordered_fallback_keeps_its_tool_loop_and_does_not_replay_side_effects() {
             .iter()
             .any(|m| m["role"] == "tool" && m["tool_call_id"] == "only")
     );
-    write!(
-        reply,
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    drop(reply);
     chat.until(|t| t.status == Status::Idle);
     assert!(
         chat.transcript

@@ -13,8 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import signal
+import struct
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 
@@ -111,7 +113,7 @@ def configure(binary, home, server):
 
 def exercise(worker, home, server):
     # Minimize the bytes a paused reader can absorb before the writer blocks.
-    fcntl.fcntl(worker.stdout, fcntl.F_SETPIPE_SZ, 4096)
+    capacity = fcntl.fcntl(worker.stdout, fcntl.F_SETPIPE_SZ, 4096)
 
     def rpc(number, method, on_chunk=None, **params):
         send(worker, dict(jsonrpc="2.0", id=number, method=method, params=params))
@@ -123,7 +125,7 @@ def exercise(worker, home, server):
             update = frame.get("params", {}).get("update", {})
             kind = update.get("sessionUpdate")
             if kind in (TEXT, THOUGHT):
-                on_chunk((kind, update["content"]["text"]))
+                on_chunk((kind, update["content"]["text"]), len(line))
         raise RuntimeError(f"worker closed during request {number} after {len(seen)} chunks")
 
     seen = []
@@ -134,14 +136,23 @@ def exercise(worker, home, server):
         return rpc(number, "session/prompt", handler, sessionId=session,
                    prompt=[dict(type="text", text=f"turn {number}")])["stopReason"]
 
-    def stall(chunk):
+    def stall(chunk, frame_size):
         seen.append(chunk)
         if len(seen) != 1:
             return
         assert chunk == FIRST
         server.release.set()
         assert server.sent.wait(WAIT), "provider could not send the burst"
-        time.sleep(0.5)  # Deliberately hold the pipe closed to reads.
+        # All burst frames are at least as long as the first chunk. Observe
+        # backpressure without consuming any bytes from the worker.
+        deadline = time.monotonic() + WAIT
+        while True:
+            queued, = struct.unpack("i", fcntl.ioctl(worker.stdout, termios.FIONREAD, bytes(4)))
+            if capacity - queued < frame_size:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"stdout never stalled ({queued}/{capacity} bytes queued)")
+            time.sleep(0.005)
         if server.requests == 2:
             assert not server.closed.is_set(), "stream terminated before cancellation"
             send(worker, dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=session)))
@@ -156,7 +167,7 @@ def exercise(worker, home, server):
     assert prompt(4, stall) == "cancelled"
     assert seen and seen == [FIRST, *BURST][:len(seen)]
     seen.clear()
-    assert prompt(5, seen.append) == "end_turn"
+    assert prompt(5, lambda chunk, _: seen.append(chunk)) == "end_turn"
     assert seen == [(TEXT, "recovered")] and server.requests == 3
     print("Cancelled with stdout stalled, provider closed, same session recovered without replay")
 

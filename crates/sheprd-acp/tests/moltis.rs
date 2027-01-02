@@ -98,6 +98,76 @@ impl Drop for Process {
     }
 }
 
+// Drive the stdio worker directly when testing abrupt exit or older helpers.
+struct Worker {
+    process: Process,
+    lines: crossbeam_channel::Receiver<String>,
+    reader: thread::JoinHandle<()>,
+}
+
+impl Worker {
+    fn start(mut command: Command) -> (Self, std::process::ChildStdin) {
+        let mut process = Process(
+            command
+                .arg("moltis-worker")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stdin = process.0.stdin.take().unwrap();
+        let stdout = process.0.stdout.take().unwrap();
+        let (tx, lines) = crossbeam_channel::bounded(16);
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        (
+            Self {
+                process,
+                lines,
+                reader,
+            },
+            stdin,
+        )
+    }
+
+    fn frame(&self, deadline: Instant) -> Value {
+        // An intentional kill can truncate the final, unread line.
+        let line = self.lines.recv_deadline(deadline).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn kill(mut self) {
+        self.process.0.kill().unwrap();
+        assert!(!self.process.0.wait().unwrap().success());
+        drop(self.lines);
+        self.reader.join().unwrap();
+    }
+
+    fn expect_success(mut self, deadline: Instant) {
+        assert!(
+            matches!(
+                self.lines.recv_deadline(deadline),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+            ),
+            "expected EOF from previous helper"
+        );
+        self.reader.join().unwrap();
+        loop {
+            if let Some(status) = self.process.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "previous helper did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 struct Chat {
     _child: Process,
     reader: Reader,

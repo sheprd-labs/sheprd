@@ -5,9 +5,27 @@ use super::{
 };
 use sheprd_chat_protocol::{ActivityKind, ActivityState};
 
+const PRIVATE_RESULT: &str = "Private apple result";
+const PRIVATE_THOUGHT: &str = "hidden thought";
+const MODEL_RESULT: &str = "Private to the original model";
+
+fn assert_private_history(body: &Value) {
+    let history = body["messages"].as_array().unwrap();
+    for message in history {
+        let text = message.to_string();
+        for private in [PRIVATE_RESULT, PRIVATE_THOUGHT, MODEL_RESULT] {
+            assert!(
+                !text.contains(private),
+                "private job data in provider history"
+            );
+        }
+    }
+}
+
 fn review(chat: &mut Chat, listener: &TcpListener, tool: &str, args: Value) {
     chat.prompt("Private parent-only history");
     let (socket, body) = completion(listener);
+    assert_private_history(&body);
     assert!(
         body["tools"]
             .as_array()
@@ -62,6 +80,7 @@ fn request_tool(
     review(chat, listener, tool, args);
     permission(chat, allow);
     let (socket, body) = completion(listener);
+    assert_private_history(&body);
     let result = outcome(&body);
     close_turn(chat, socket);
     result
@@ -112,11 +131,11 @@ fn completion_is_private_and_result_requires_separate_approval_even_after_resume
     let (id, mut child) = launch(&mut chat, &listener, "Summarize an apple");
     delta(
         &mut child,
-        json!({"reasoning_content":"hidden thought","content":"Private apple result"}),
+        json!({"reasoning_content":PRIVATE_THOUGHT,"content":PRIVATE_RESULT}),
     );
     finish(child, "stop");
     terminal(&mut chat, &id, ActivityState::Finished);
-    assert!(!format!("{:?}", chat.transcript.entries).contains("Private apple result"));
+    assert!(!format!("{:?}", chat.transcript.entries).contains(PRIVATE_RESULT));
     assert!(
         chat.transcript
             .activity(&id)
@@ -133,7 +152,6 @@ fn completion_is_private_and_result_requires_separate_approval_even_after_resume
     let task = json!({"task_id":id});
     let list = request_tool(&mut chat, &listener, "spawn_list", json!({}), true);
     assert_eq!(list["result"]["tasks"][0]["task_id"], id);
-    assert!(!list.to_string().contains("Private apple result"));
     let status = request_tool(&mut chat, &listener, "spawn_status", task.clone(), true);
     assert_eq!(status["result"]["status"], "completed");
     assert!(status["result"]["text"].is_null());
@@ -144,9 +162,13 @@ fn completion_is_private_and_result_requires_separate_approval_even_after_resume
             .unwrap()
             .contains("Permission denied")
     );
-    let allowed = request_tool(&mut chat, &listener, "spawn_result", task.clone(), true);
-    assert_eq!(allowed["result"]["text"], "Private apple result");
-    assert!(!allowed.to_string().contains("hidden thought"));
+    // Only this approved request may include the saved answer.
+    review(&mut chat, &listener, "spawn_result", task.clone());
+    permission(&mut chat, true);
+    let (socket, body) = completion(&listener);
+    assert_eq!(outcome(&body)["result"]["text"], PRIVATE_RESULT);
+    assert!(!body["messages"].to_string().contains(PRIVATE_THOUGHT));
+    close_turn(&mut chat, socket);
     let mut other = Chat::open(root.path(), None);
     let inaccessible = request_tool(&mut other, &listener, "spawn_result", task, true);
     assert!(
@@ -331,10 +353,7 @@ fn another_model_cannot_fetch_a_saved_answer() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let (mut chat, listener) = fixture(root.path());
     let (id, mut child) = launch(&mut chat, &listener, "Model specific");
-    delta(
-        &mut child,
-        json!({"content":"Private to the original model"}),
-    );
+    delta(&mut child, json!({"content":MODEL_RESULT}));
     finish(child, "stop");
     terminal(&mut chat, &id, ActivityState::Finished);
     let snapshot = manage(root.path(), json!({"op":"snapshot"}));
@@ -344,7 +363,8 @@ fn another_model_cannot_fetch_a_saved_answer() {
     chat.select("model", other);
     chat.prompt("Continue on the new model");
     permission(&mut chat, true);
-    let (socket, _) = completion(&listener);
+    let (socket, body) = completion(&listener);
+    assert_private_history(&body);
     close_turn(&mut chat, socket);
     let response = request_tool(
         &mut chat,

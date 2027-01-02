@@ -10,6 +10,7 @@ import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -99,15 +100,13 @@ def exercise(binary, home, env, server):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as proc:
             try:
-                proc.stdin.write(json.dumps(body) + "\n")
-                proc.stdin.flush()
-                # Keep stdin open. EOF is cancellation in the helper protocol.
-                proc.wait(timeout=8)
+                # communicate drains both pipes while waiting. Hold a duplicate
+                # writer open because the helper treats stdin EOF as cancellation.
+                with os.fdopen(os.dup(proc.stdin.fileno()), "wb"):
+                    output, diagnostics = proc.communicate(json.dumps(body) + "\n", timeout=8)
             except BaseException:
                 proc.kill()
                 raise
-            output = proc.stdout.read()
-            diagnostics = proc.stderr.read()
             for key in keys:
                 assert key not in output and key not in diagnostics
                 assert all(key.encode() not in path.read_bytes()

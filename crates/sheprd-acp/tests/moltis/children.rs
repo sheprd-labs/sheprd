@@ -142,6 +142,9 @@ fn child_activity_tracks_steps_and_usage_without_merging_private_deltas() {
     assert!(body.to_string().contains("Child result"));
     assert!(!body.to_string().contains("child private reasoning"));
     done(&mut chat, socket);
+    assert!(!chat.transcript.entries.iter().any(|entry| matches!(
+        &entry.kind, EntryKind::Thought { text } if text.contains("child private reasoning")
+    )));
     assert!(
         chat.transcript
             .entries

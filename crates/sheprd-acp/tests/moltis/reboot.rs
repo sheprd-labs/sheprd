@@ -24,27 +24,8 @@ enum Boundary {
 }
 
 fn terminate(root: &Path, listener: &TcpListener, id: &str, boundary: Boundary) {
-    let mut worker = Process(
-        binary(root)
-            .arg("moltis-worker")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut input = worker.0.stdin.take().unwrap();
-    let stdout = worker.0.stdout.take().unwrap();
-    let (tx, rx) = crossbeam_channel::bounded(16);
-    let reader = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx
-                .send(serde_json::from_str::<Value>(&line).unwrap())
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
+    let (worker, mut input) = Worker::start(binary(root));
+    let next = || worker.frame(Instant::now() + WAIT);
     let mut send = |id: i32, method: &str, params: Value| {
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         writeln!(input, "{frame}").unwrap();
@@ -55,14 +36,14 @@ fn terminate(root: &Path, listener: &TcpListener, id: &str, boundary: Boundary) 
         "initialize",
         json!({"protocolVersion":1,"clientCapabilities":{}}),
     );
-    assert!(rx.recv_timeout(WAIT).unwrap()["result"].is_object());
+    assert!(next()["result"].is_object());
     send(
         2,
         "session/load",
         json!({"sessionId":id,"cwd":root,"mcpServers":[]}),
     );
     loop {
-        let event = rx.recv_timeout(WAIT).unwrap();
+        let event = next();
         if event["id"] == 2 {
             assert!(event["result"].is_object());
             break;
@@ -78,7 +59,7 @@ fn terminate(root: &Path, listener: &TcpListener, id: &str, boundary: Boundary) 
     if boundary == Boundary::AfterTool {
         read_note(socket);
         loop {
-            let event = rx.recv_timeout(WAIT).unwrap();
+            let event = next();
             if event["method"] != "session/request_permission" {
                 continue;
             }
@@ -101,7 +82,7 @@ fn terminate(root: &Path, listener: &TcpListener, id: &str, boundary: Boundary) 
         delta(&mut socket, json!({"content":"acknowledged answer"}));
         finish(socket, "stop");
         loop {
-            let event = rx.recv_timeout(WAIT).unwrap();
+            let event = next();
             if event["id"] == 3 {
                 assert_eq!(event["result"]["stopReason"], "end_turn");
                 break;
@@ -113,7 +94,7 @@ fn terminate(root: &Path, listener: &TcpListener, id: &str, boundary: Boundary) 
         delta(&mut socket, json!({"content":"unfinished 🪐"}));
         let mut seen = String::new();
         while seen != PARTIAL {
-            let event = rx.recv_timeout(WAIT).unwrap();
+            let event = next();
             let update = &event["params"]["update"];
             if update["sessionUpdate"] == "agent_message_chunk" {
                 seen.push_str(update["content"]["text"].as_str().unwrap());
@@ -121,10 +102,7 @@ fn terminate(root: &Path, listener: &TcpListener, id: &str, boundary: Boundary) 
             }
         }
     }
-    worker.0.kill().unwrap();
-    assert!(!worker.0.wait().unwrap().success());
-    drop(rx);
-    reader.join().unwrap();
+    worker.kill();
     unused(listener);
 }
 
