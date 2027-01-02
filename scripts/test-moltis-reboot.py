@@ -136,10 +136,16 @@ class Channel:
                 return frame
         raise TimeoutError("waiting for response")
 
-    def rpc(self, name, *, expect_error=False, **fields):
+    def rpc(self, name, *, expect_error=False, on_event=None, **fields):
         token = str(uuid.uuid4())
         self.send(type="request", id=token, op=dict(op=name, **fields))
-        result = self.until(lambda f: f.get("id") == token)["result"]
+
+        def reply(frame):
+            if on_event and frame["type"] == "event":
+                on_event(frame)
+            return frame.get("id") == token
+
+        result = self.until(reply)["result"]
         if expect_error:
             assert "Err" in result, (name, "expected error", result)
             return result["Err"]
@@ -147,13 +153,35 @@ class Channel:
         return result["Ok"]
 
     def state(self, thread, condition):
-        def match(c):
-            return c.get("thread_id") == thread and condition(c)
+        # The observer can deliver a newer event before the snapshot reply.
+        # Retain only the latest update for this thread while the RPC runs.
+        latest = None
 
-        for record in self.rpc("list_state")["chats"]:
-            if match(record):
-                return record
-        return self.until(lambda f: f["type"] == "event" and match(f["kind"]))["kind"]
+        def observe(frame):
+            nonlocal latest
+            if frame["kind"].get("thread_id") == thread and (
+                latest is None or frame["seq"] > latest["seq"]
+            ):
+                latest = frame
+
+        snapshot = self.rpc("list_state", on_event=observe)
+        seq = snapshot["seq"]
+        if latest and latest["seq"] > seq:
+            seq = latest["seq"]
+            record = latest["kind"]
+        else:
+            record = next((c for c in snapshot["chats"] if c["thread_id"] == thread), None)
+        if record and record.get("event") != "chat_removed" and condition(record):
+            return record
+
+        def updated(frame):
+            if frame["type"] != "event" or frame["seq"] <= seq:
+                return False
+            chat = frame["kind"]
+            return (chat.get("thread_id") == thread and chat.get("event") != "chat_removed"
+                    and condition(chat))
+
+        return self.until(updated)["kind"]
 
     def command(self, name, token=None, **fields):
         token = token or str(uuid.uuid4())
