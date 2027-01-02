@@ -27,8 +27,9 @@ fn assert_bounded_png(bytes: &[u8], label: &str) {
         image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png)
             .into_dimensions()
             .unwrap();
-    assert!(width > 0 && width <= 256, "{label}: {width}x{height}");
-    assert!(height > 0 && height <= 256, "{label}: {width}x{height}");
+    let side = if label == "ffmpeg" { 960 } else { 256 };
+    assert!(width > 0 && width <= side, "{label}: {width}x{height}");
+    assert!(height > 0 && height <= side, "{label}: {width}x{height}");
 }
 
 #[test]
@@ -114,7 +115,7 @@ fn ffmpeg_command_arguments_enforce_protocol_and_memory_caps() {
             "-frames:v",
             "1",
             "-vf",
-            "scale='min(256,iw)':'min(256,ih)':force_original_aspect_ratio=decrease",
+            "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease",
             "/tmp/sheprd-thumb/ffmpeg-1s.png",
         ])
     );
@@ -294,7 +295,7 @@ fn read_resized_enforces_byte_and_dimension_limits_and_preserves_errors() {
 
     std::fs::File::create(&path)
         .unwrap()
-        .set_len(2 * 1024 * 1024 + 1)
+        .set_len(thumbnail::MAX_BYTES + 1)
         .unwrap();
     assert!(matches!(read_resized(&path), Err(thumbnail::Error::Limit)));
 

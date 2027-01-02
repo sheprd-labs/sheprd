@@ -162,6 +162,16 @@ impl Service {
             .collect()
     }
 
+    /// Reads the machine at `route` at the next tick, unless it is being
+    /// read or last failed: a chat shows something its library lacks here.
+    pub(super) fn hasten(&mut self, route: &str) {
+        if let Some(peer) = self.peers.get_mut(route)
+            && peer.error.is_none()
+        {
+            peer.next = Instant::now();
+        }
+    }
+
     /// Whether `host` is this computer.
     pub(crate) fn is_here(&self, host: &str) -> bool {
         self.here.get().is_some_and(|here| here == host)
@@ -349,8 +359,18 @@ fn pull(path: &Path, host: &Host, route: &str, cancelled: &AtomicBool) -> Result
 /// The file of `item` under a name other programs can open, fetched from its
 /// own machine when it is not here. Blocks.
 pub(super) fn file(path: &Path, remotes: &[Remote], item: &Item) -> Result<PathBuf, Error> {
+    named(path, remotes, item, &AtomicBool::new(false))
+}
+
+/// [`file`], unless `cancelled` is set before it was fetched. Blocks.
+pub(super) fn named(
+    path: &Path,
+    remotes: &[Remote],
+    item: &Item,
+    cancelled: &AtomicBool,
+) -> Result<PathBuf, Error> {
     let mut library = Library::open(path)?;
-    held(&mut library, remotes, item, &AtomicBool::new(false))?;
+    held(&mut library, remotes, item, cancelled)?;
     Ok(library.named_file(item.id)?)
 }
 

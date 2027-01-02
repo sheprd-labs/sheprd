@@ -192,15 +192,25 @@ fn opened(path: &Path) -> Option<PathBuf> {
 }
 
 impl FileLink {
+    /// The regular local file it leads to, under the same symlink/network
+    /// policy as the explicit file opener. This reads the disk, so it runs
+    /// off the UI thread.
+    pub(crate) fn regular_file(&self) -> Option<PathBuf> {
+        self.regular().map(|(real, _)| real)
+    }
+
     /// A regular, non-executable local file for a background thumbnail job.
-    /// Use the same symlink/network policy as the explicit file opener.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn thumbnail_path(&self) -> Option<PathBuf> {
+        let (real, metadata) = self.regular()?;
+        (!executable(&metadata) && metadata.len() <= 1024 * 1024 * 1024).then_some(real)
+    }
+
+    fn regular(&self) -> Option<(PathBuf, Metadata)> {
         let home = crate::config::home().ok();
         let real = real_path(&self.resolve(home.as_deref())?).ok()?;
         let metadata = std::fs::metadata(&real).ok()?;
-        (metadata.is_file() && !executable(&metadata) && metadata.len() <= 1024 * 1024 * 1024)
-            .then_some(real)
+        metadata.is_file().then_some((real, metadata))
     }
 
     /// Whether the path is there for a click to open. This reads the disk,

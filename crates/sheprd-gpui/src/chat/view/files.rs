@@ -12,7 +12,7 @@ use crate::{SheprdWindow, config::corners, i18n::fl};
 use gpui::{prelude::*, *};
 
 /// Named after the file manager it opens where the platform has one name.
-fn reveal_label() -> String {
+pub(super) fn reveal_label() -> String {
     if cfg!(target_os = "macos") {
         fl!("chat-file-reveal")
     } else {

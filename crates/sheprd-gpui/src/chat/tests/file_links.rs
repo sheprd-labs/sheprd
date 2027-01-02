@@ -224,3 +224,4 @@ mod attachments;
 mod markdown;
 
 mod thumbnails;
+mod videos;

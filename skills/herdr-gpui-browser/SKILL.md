@@ -112,11 +112,12 @@ Tests :big[pass]: :huge[214 of 214]. :small[CI took 4 min.]
 
 In a local desktop chat, attach any file by putting a normal Markdown link on
 its own paragraph (with blank lines around it): `[report.pdf](</absolute/path with spaces/report.pdf>)`. Sheprd
-shows a file card with an Open action. On macOS, local PDFs and videos get a
+shows a file card with an Open action. A video shows a frame and its length,
+and an MP4 or MOV plays in the chat on macOS. On macOS, local PDFs get a
 Quick Look thumbnail when available; other files keep a generic icon. This works for videos, documents,
 archives, and other files; keep the file at that path because the card references
 it. Use `![description](path)` for images that should display inline. File cards
-do not transfer files from an SSH host or make them downloadable on the phone.
+do not transfer files from an SSH host, except a video of at most 25 MB, or make them downloadable on the phone.
 
 For a small interactive selection, put a JSON document in a closed `herdr-ui`
 fence. The catalog supports native controls on Linux as well as macOS/Windows:

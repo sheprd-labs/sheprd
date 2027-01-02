@@ -34,6 +34,34 @@ pub(super) fn split(blocks: Vec<Block>, remaining: &mut usize) -> Vec<Part> {
     parts
 }
 
+/// A card's label without its link.
+pub(crate) fn unlinked(blocks: &[Block]) -> Vec<Block> {
+    blocks
+        .iter()
+        .filter_map(|block| {
+            let Block::Paragraph {
+                kind,
+                indent,
+                content,
+            } = block
+            else {
+                return None;
+            };
+            let mut content = content.clone();
+            for part in &mut content {
+                if let Inline::Text(_, style) = part {
+                    style.link = None;
+                }
+            }
+            Some(Block::Paragraph {
+                kind: *kind,
+                indent: *indent,
+                content,
+            })
+        })
+        .collect()
+}
+
 fn destination(block: &Block) -> Option<&str> {
     let Block::Paragraph {
         kind: Kind::Paragraph,

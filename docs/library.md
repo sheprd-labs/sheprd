@@ -40,6 +40,21 @@ terminal is not. The first time the library opens it also takes in the chat
 threads Sheprd already kept; a file they linked that has since been deleted is
 left out.
 
+## Videos in chats
+
+On the desktop, a video in an agent’s reply shows as a frame with its length
+and size, whichever connected computer the chat runs on. On macOS, click it to
+play it there, with pause and a bar to move along it. One video plays at a
+time in a window; it goes on while you scroll and stops when you leave the
+chat. WebM, MKV and AVI files, and ones stored turned as phones record them,
+open in the system’s player instead, as every video does on Linux and Windows.
+
+A video from another computer is found among what its library recorded for
+that conversation, and copied here before it plays: one of up to 8 MB as it
+comes on screen, one of up to 25 MB when you click it. A larger one stays on
+its computer, and its card says where. That computer needs a `sheprd-acp` with
+the `library` command.
+
 On iPhone, iPad and Android, a video in an agent’s reply shows as a thumbnail
 with its length. Tap it to play it there; it plays on while you scroll and
 write, and the expand button fills the screen. It stops when you leave the chat.

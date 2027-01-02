@@ -8,7 +8,7 @@
 use super::{Heading, LINE};
 use crate::{
     SheprdWindow,
-    chat::{chats::ChatPane, rail_folds::RailSection},
+    chat::{chats::ChatPane, rail_folds::RailSection, video::Card, visual::Shown},
     config::corners,
     i18n::fl,
     library::{self, Act},
@@ -22,6 +22,18 @@ const PICTURE: f32 = 64.;
 /// How tall the newest link's social card is, and how large the others'.
 const LINK_CARD: f32 = 96.;
 const LINK_THUMB: (f32, f32) = (56., 35.);
+
+/// The frame its card in the conversation shows, once that was drawn.
+fn video_frame(chat: &ChatPane, item: &sheprd_library::Item) -> Option<AnyElement> {
+    let id = Card::preview(chat, item)?;
+    let Shown::Ready(drawn) = chat.prepared.visuals.shown(id) else {
+        return None;
+    };
+    let frame = img(drawn.texture.clone())
+        .size_full()
+        .object_fit(ObjectFit::Cover);
+    Some(frame.into_any_element())
+}
 
 impl SheprdWindow {
     pub(super) fn render_chat_rail_shared(
@@ -101,6 +113,8 @@ impl SheprdWindow {
                                 None if page => {
                                     look.icon(library::kind_icon(item.kind), 20., muted)
                                 }
+                                None if item.is_video() => video_frame(chat, item)
+                                    .unwrap_or_else(|| look.icon("icons/play.svg", 20., muted)),
                                 None => div().into_any_element(),
                             })
                             .children(

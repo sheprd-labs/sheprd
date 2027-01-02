@@ -496,6 +496,14 @@ chat-file-copy = Copy
 chat-file-copied = File copied
 chat-file-on-host = File on the agent’s computer
 
+# A video an agent sent, as a card that plays it.
+chat-video-play = Play video
+chat-video-pause = Pause video
+chat-video-seek = Position in the video
+chat-video-loading = Loading video…
+chat-video-error = Couldn’t play this video. Try opening it externally.
+chat-video-unknown = The agent’s computer hasn’t shared this video yet. Try again in a moment.
+
 chat-gif-play = Play GIF
 chat-gif-pause = Pause GIF
 chat-viewer-previous = Previous

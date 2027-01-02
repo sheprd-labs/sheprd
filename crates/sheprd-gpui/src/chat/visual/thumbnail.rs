@@ -22,9 +22,12 @@ const VIDEO_EXTENSIONS: &[&str] = &[
 ];
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const MAX_SIDE: u32 = 256;
+/// A video's frame is drawn as wide as a picture in the chat, not as an icon.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const VIDEO_SIDE: u32 = 960;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
@@ -64,11 +67,42 @@ pub(crate) fn supported(path: &Path) -> bool {
         })
 }
 
+/// Whether `path` names a video, which a chat shows as one.
+pub(crate) fn video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            VIDEO_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
+
+/// What a video's card says beside its frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+pub(crate) struct Facts {
+    pub(crate) bytes: u64,
+    pub(crate) length: Option<std::time::Duration>,
+}
+
+impl visual::Visuals {
+    /// The facts of the video `id` previews, once it was read.
+    pub(crate) fn video_facts(&self, id: visual::VisualId) -> Option<Facts> {
+        match self.items.get(&id)?.shown.as_ref()?.as_ref().ok()? {
+            visual::Output::Thumbnail(preview) => preview.facts,
+            _ => None,
+        }
+    }
+}
+
 /// A file version and its image or failure. Unchanged files reuse the same
 /// allocation, so a metadata check neither regenerates nor evicts a texture.
 #[derive(Clone)]
 pub(crate) struct Preview {
     version: Option<Version>,
+    /// Known for a video even when no frame could be drawn.
+    facts: Option<Facts>,
     pub(super) image: Arc<visual::Result<Drawn>>,
 }
 
@@ -113,6 +147,16 @@ pub(super) fn refresh(file: &FileLink, previous: Option<Preview>) -> Preview {
         return previous;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let facts = version
+        .as_ref()
+        .filter(|version| video(&version.path))
+        .map(|version| Facts {
+            bytes: version.length,
+            length: crate::chat::video::movie::read(&version.path).and_then(|movie| movie.length),
+        });
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let facts = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let image = version
         .as_ref()
         .ok_or_else(|| visual::Error::from(Error::Unavailable))
@@ -123,6 +167,7 @@ pub(super) fn refresh(file: &FileLink, previous: Option<Preview>) -> Preview {
     let image = Err(Error::Unavailable.into());
     Preview {
         version,
+        facts,
         image: Arc::new(image),
     }
 }
@@ -144,8 +189,9 @@ fn generate(path: &Path) -> Result<Vec<u8>, Error> {
         .tempdir()?;
     // Absolute executable and separate arguments: attachment names never
     // become shell code. -o suppresses Quick Look's UI entirely.
+    let side = if video(path) { VIDEO_SIDE } else { MAX_SIDE };
     let mut child = sheprd_client::new_command("/usr/bin/qlmanage")
-        .args(["-t", "-s", "256", "-o"])
+        .args(["-t", "-s", &side.to_string(), "-o"])
         .arg(directory.path())
         .arg(path)
         .stdin(Stdio::null())
@@ -155,7 +201,7 @@ fn generate(path: &Path) -> Result<Vec<u8>, Error> {
     wait(&mut child, TIMEOUT)?;
     let mut name = path.file_name().ok_or(Error::Unavailable)?.to_os_string();
     name.push(".png");
-    read(&directory.path().join(name))
+    read(&directory.path().join(name), side)
 }
 
 #[cfg(target_os = "linux")]
@@ -201,12 +247,12 @@ fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn read(path: &Path) -> Result<Vec<u8>, Error> {
+fn read(path: &Path, side: u32) -> Result<Vec<u8>, Error> {
     let bytes = read_bounded_bytes(path)?;
     let (width, height) =
         image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
             .into_dimensions()?;
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+    if width == 0 || height == 0 || width > side || height > side {
         return Err(Error::Limit);
     }
     Ok(bytes)

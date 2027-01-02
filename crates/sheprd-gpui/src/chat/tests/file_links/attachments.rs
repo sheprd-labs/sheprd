@@ -191,7 +191,7 @@ fn file_card_open_action_uses_the_system_viewer_even_with_editor_preference(
 #[should_panic(expected = "not implemented")]
 fn file_card_reveal_action_sits_beside_open_and_reveals_the_file(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("clip.mp4");
+    let path = directory.path().join("report.xlsx");
     std::fs::write(&path, b"synthetic attachment").unwrap();
     let source = document_link("Clip", &path);
     let (view, _peer, cx) = overlay::open(cx, ConnectTarget::Local);
@@ -319,7 +319,7 @@ fn html_attachment_opens_an_isolated_page_even_with_editor_preference(cx: &mut T
     assert_external(cx, &path);
 }
 
-fn assert_external(cx: &mut gpui::VisualTestContext, path: &std::path::Path) {
+pub(super) fn assert_external(cx: &mut gpui::VisualTestContext, path: &std::path::Path) {
     wait_until(|| {
         cx.run_until_parked();
         cx.opened_url().is_some()
@@ -357,7 +357,7 @@ fn audio_has_native_controls_and_can_open_in_the_system_player(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn video_keeps_the_system_player_and_never_opens_a_browser(cx: &mut TestAppContext) {
+fn a_video_the_chat_cannot_read_opens_in_the_system_player_not_a_browser(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clip.mp4");
     std::fs::write(&path, b"video").unwrap();
@@ -371,7 +371,7 @@ fn video_keeps_the_system_player_and_never_opens_a_browser(cx: &mut TestAppConte
         cx,
     );
     cx.run_until_parked();
-    let button = cx.debug_bounds("chat-file-preview").unwrap();
+    let button = cx.debug_bounds("chat-video-screen").unwrap();
     cx.simulate_click(button.center(), Modifiers::default());
     assert_external(cx, &path);
     assert!(cx.update(|_, cx| view.read(cx).browser_tab_ids(cx).is_empty()));

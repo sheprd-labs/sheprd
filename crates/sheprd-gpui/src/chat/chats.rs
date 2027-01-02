@@ -617,6 +617,7 @@ pub(crate) struct Chats {
     pub(super) forking: bool,
     pub(super) home: super::home::Cache,
     pub(crate) audio: Option<crate::chat::audio::Playback>,
+    pub(crate) videos: super::video::Videos,
     pub(crate) opening_file: Option<crate::window::FileLink>,
     /// Visual workers running, including those of panes since hidden or gone.
     pub(crate) active_visual_jobs: usize,

@@ -79,6 +79,7 @@ pub(super) use settings::matching;
 pub(super) use shortcuts::one_line;
 #[cfg(test)]
 pub(super) use shortcuts::shortcut_mark;
+mod video;
 mod visuals;
 
 use crate::chat::chats::{ChatInput, ChatPane};

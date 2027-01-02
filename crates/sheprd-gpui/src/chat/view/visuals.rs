@@ -4,8 +4,9 @@
 use super::loading::{arrival_bar, arrival_quiet, arrival_size, spinner};
 use super::{
     super::{
-        prepared::{Part, Picture},
+        prepared::{Part, Picture, files::unlinked},
         selection::{Cell, Region},
+        video::Card,
         visual::{Shown, Visuals},
     },
     activity,
@@ -164,6 +165,13 @@ impl SheprdWindow {
                         blocks,
                         destination,
                     } => {
+                        let video = self
+                            .chats
+                            .pane(pane_id)
+                            .and_then(|chat| Card::new(chat, entry, destination));
+                        // Its title says the name; the card plays the file.
+                        let titled = video.is_some().then(|| unlinked(blocks));
+                        let blocks = titled.as_deref().unwrap_or(blocks);
                         let content =
                             match self.chat_text_scope(pane_id, entry, Region::Body(index)) {
                                 Some(scope) => self
@@ -178,7 +186,16 @@ impl SheprdWindow {
                                     .into_any_element(),
                                 None => div().into_any_element(),
                             };
-                        self.render_chat_file(pane_id, (*id, destination), content, visuals, cx)
+                        match video {
+                            Some(card) => self.render_chat_video((*id, card), content, visuals, cx),
+                            None => self.render_chat_file(
+                                pane_id,
+                                (*id, destination),
+                                content,
+                                visuals,
+                                cx,
+                            ),
+                        }
                     }
                     Part::Picture { alt } => self.render_chat_picture_caption(alt),
                     Part::Remote {
@@ -461,7 +478,7 @@ impl SheprdWindow {
             .flatten()
     }
 
-    fn inline_visual_action(
+    pub(super) fn inline_visual_action(
         &self,
         id: impl Into<ElementId>,
         selector: &'static str,

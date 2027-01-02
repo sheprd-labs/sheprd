@@ -111,11 +111,12 @@ fn preview_refuses_directories_executables_large_files_and_network_symlinks() {
 #[ignore = "requires macOS Quick Look services; run explicitly on a desktop"]
 fn native_pdf_and_video_thumbnails_are_real_bounded_images() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/attachments");
-    for name in ["Review report.pdf", "Video walkthrough.mp4"] {
+    for (name, side) in [("Review report.pdf", 256), ("Video walkthrough.mp4", 960)] {
         let drawn = thumbnail::draw(&file(&root.join(name))).unwrap();
-        assert!(drawn.width > 0. && drawn.width <= 256.);
-        assert!(drawn.height > 0. && drawn.height <= 256.);
-        assert!(drawn.texture.as_bytes(0).unwrap().len() <= 256 * 256 * 4);
+        let most = side as f32;
+        assert!(drawn.width > 0. && drawn.width <= most);
+        assert!(drawn.height > 0. && drawn.height <= most);
+        assert!(drawn.texture.as_bytes(0).unwrap().len() <= side * side * 4);
     }
 }
 
@@ -127,23 +128,23 @@ fn thumbnail_output_is_bounded_before_decoding_and_preserves_errors() {
     let path = root.path().join("preview.png");
     std::fs::File::create(&path)
         .unwrap()
-        .set_len(2 * 1024 * 1024 + 1)
+        .set_len(thumbnail::MAX_BYTES + 1)
         .unwrap();
     assert!(matches!(
-        thumbnail::read(&path),
+        thumbnail::read(&path, thumbnail::MAX_SIDE),
         Err(thumbnail::Error::Limit)
     ));
     image::RgbaImage::new(257, 1).save(&path).unwrap();
     assert!(matches!(
-        thumbnail::read(&path),
+        thumbnail::read(&path, thumbnail::MAX_SIDE),
         Err(thumbnail::Error::Limit)
     ));
     std::fs::write(&path, b"invalid PNG").unwrap();
-    let error = thumbnail::read(&path).unwrap_err();
+    let error = thumbnail::read(&path, thumbnail::MAX_SIDE).unwrap_err();
     assert!(matches!(error, thumbnail::Error::Decode(_)));
     assert!(error.source().is_some());
     std::fs::remove_file(&path).unwrap();
-    let error = thumbnail::read(&path).unwrap_err();
+    let error = thumbnail::read(&path, thumbnail::MAX_SIDE).unwrap_err();
     assert!(matches!(error, thumbnail::Error::Io(_)));
     assert!(error.source().is_some());
 }

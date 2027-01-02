@@ -209,6 +209,7 @@ impl SheprdWindow {
         }
         changed |= self.name_generated_core_spaces(cx);
         changed |= self.poll_chat_audio(shown, cx);
+        changed |= self.poll_chat_videos(shown, cx);
         changed |= self.poll_chat_voice(shown, window, cx);
         changed |= self.poll_chat_dictation(shown, cx);
         self.sync_chat_interactions(window, cx);
