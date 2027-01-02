@@ -71,6 +71,7 @@ data class UserSettings(
     val worktreeSort: WorktreeSort = WorktreeSort.STANDARD,
     val unreadOnly: Boolean = false,
     val onlineOnly: Boolean = false,
+    val nonGreenPRsOnly: Boolean = false,
     val effectSounds: Boolean = true,
     val haptics: Boolean = true,
     val voiceSpeaks: Boolean = true,
@@ -192,6 +193,7 @@ class AppRepository internal constructor(context: Context, private val preferenc
             worktreeSort = WorktreeSort.entries.firstOrNull { it.name == p[KEY_WORKTREE_SORT] } ?: WorktreeSort.STANDARD,
             unreadOnly = p[KEY_UNREAD_ONLY] ?: false,
             onlineOnly = p[KEY_ONLINE_ONLY] ?: false,
+            nonGreenPRsOnly = p[KEY_NON_GREEN_PRS_ONLY] ?: false,
             effectSounds = p[KEY_SOUNDS] ?: true,
             haptics = p[KEY_HAPTICS] ?: true,
             voiceSpeaks = p[KEY_VOICE_SPEAKS] ?: true,
@@ -236,6 +238,7 @@ class AppRepository internal constructor(context: Context, private val preferenc
                 worktreeSort = WorktreeSort.entries.firstOrNull { it.name == p[KEY_WORKTREE_SORT] } ?: WorktreeSort.STANDARD,
                 unreadOnly = p[KEY_UNREAD_ONLY] ?: false,
                 onlineOnly = p[KEY_ONLINE_ONLY] ?: false,
+                nonGreenPRsOnly = p[KEY_NON_GREEN_PRS_ONLY] ?: false,
                 effectSounds = p[KEY_SOUNDS] ?: true,
                 haptics = p[KEY_HAPTICS] ?: true,
                 voiceSpeaks = p[KEY_VOICE_SPEAKS] ?: true,
@@ -276,6 +279,7 @@ class AppRepository internal constructor(context: Context, private val preferenc
             p[KEY_WORKTREE_SORT] = next.worktreeSort.name
             p[KEY_UNREAD_ONLY] = next.unreadOnly
             p[KEY_ONLINE_ONLY] = next.onlineOnly
+            p[KEY_NON_GREEN_PRS_ONLY] = next.nonGreenPRsOnly
             p[KEY_SOUNDS] = next.effectSounds
             p[KEY_HAPTICS] = next.haptics
             p[KEY_VOICE_SPEAKS] = next.voiceSpeaks
@@ -444,6 +448,7 @@ class AppRepository internal constructor(context: Context, private val preferenc
         private val KEY_WORKTREE_SORT = stringPreferencesKey("worktree_sort")
         private val KEY_UNREAD_ONLY = booleanPreferencesKey("unread_only")
         private val KEY_ONLINE_ONLY = booleanPreferencesKey("home_online_only")
+        private val KEY_NON_GREEN_PRS_ONLY = booleanPreferencesKey("home_non_green_prs_only")
         private val KEY_SOUNDS = booleanPreferencesKey("effect_sounds")
         private val KEY_HAPTICS = booleanPreferencesKey("haptics")
         private val KEY_VOICE_SPEAKS = booleanPreferencesKey("voice_speaks")

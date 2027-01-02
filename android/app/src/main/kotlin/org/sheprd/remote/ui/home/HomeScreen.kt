@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MarkChatUnread
+import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -83,6 +84,7 @@ import org.sheprd.model.InboxFolder
 import org.sheprd.model.inboxFolder
 import org.sheprd.model.ChatCommand
 import org.sheprd.model.ComputerTags
+import org.sheprd.model.Home
 import org.sheprd.model.HomeRow
 import org.sheprd.model.matchesAgentLabel
 import org.sheprd.model.LibraryEntry
@@ -297,7 +299,18 @@ fun HomeScreen(
         }
     }
 
-    fun matchesFilters(device: String, tags: List<String>, workspaceId: String): Boolean {
+    fun clearAgentFilters() {
+        onLabelChange(null)
+        selectedTag = null
+        selectedDevice = null
+        selectedScope = null
+        scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false, onlineOnly = false, nonGreenPRsOnly = false) } }
+    }
+
+    val nonGreenPRsOnly = settings.nonGreenPRsOnly
+    fun matchesFilters(device: String, tags: List<String>, workspace: Home.Workspace): Boolean {
+        if (nonGreenPRsOnly && !workspace.hasNonGreenPullRequest) return false
+        val workspaceId = workspace.id
         if (!ComputerTags.matches(tags, selectedTag)) return false
         if (selectedDevice != null && device != selectedDevice) return false
         return when (val s = selectedScope) {
@@ -308,9 +321,9 @@ fun HomeScreen(
     }
 
     val listing = remember(state, settings.onlineOnly) { state.agentListing(settings.onlineOnly) }
-    val scopedChats = remember(listing.chatItems, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, query, agentLabel) {
+    val scopedChats = remember(listing.chatItems, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, query, agentLabel, nonGreenPRsOnly) {
         listing.chatItems.filter { item ->
-            matchesFilters(item.computer.device, item.computer.tags, item.workspace.id) &&
+            matchesFilters(item.computer.device, item.computer.tags, item.workspace) &&
                 item.workspace.matchesAgentLabel(agentLabel, item.chat.labels) && item.matchesSearch(query)
         }
     }
@@ -321,9 +334,9 @@ fun HomeScreen(
     val filteredChats = remember(activeChats, settings.unreadOnly) {
         if (settings.unreadOnly) activeChats.filter { it.listsAsUnread } else activeChats
     }
-    val filteredAgents = remember(listing.agentTerminals, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, settings.unreadOnly, query, agentLabel) {
+    val filteredAgents = remember(listing.agentTerminals, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, settings.unreadOnly, query, agentLabel, nonGreenPRsOnly) {
         listing.agentTerminals.filter { item ->
-            matchesFilters(item.computer.device, item.computer.tags, item.workspace.id) &&
+            matchesFilters(item.computer.device, item.computer.tags, item.workspace) &&
                 (!settings.unreadOnly || item.unread) &&
                 item.workspace.matchesAgentLabel(agentLabel, item.agent?.labels) && item.matchesSearch(query)
         }
@@ -349,7 +362,8 @@ fun HomeScreen(
         InboxList(fleet, request, groups, onOpenChat) { inbox = null }
     }
 
-    val hasActiveFilter = agentLabel != null || selectedTag != null || selectedDevice != null || selectedScope != null || settings.unreadOnly || settings.onlineOnly
+    val hasActiveFilter = agentLabel != null || selectedTag != null || selectedDevice != null || selectedScope != null ||
+        settings.unreadOnly || settings.onlineOnly || nonGreenPRsOnly
     val allCollapsed = sections.size > 1 && sections.all { "${settings.agentSort.name}/${it.id}" in collapsedSections }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -440,11 +454,7 @@ fun HomeScreen(
                                 leadingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     showFilterMenu = false
-                                    onLabelChange(null)
-                                    selectedTag = null
-                                    selectedDevice = null
-                                    selectedScope = null
-                                    scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false, onlineOnly = false) } }
+                                    clearAgentFilters()
                                 },
                             )
                             DropdownMenuItem(
@@ -456,6 +466,17 @@ fun HomeScreen(
                                 onClick = {
                                     showFilterMenu = false
                                     scope.launch { fleet.repository.updateSettings { it.copy(onlineOnly = !it.onlineOnly) } }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Non-Green PRs Only") },
+                                leadingIcon = { Icon(Icons.Default.Merge, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = {
+                                    if (nonGreenPRsOnly) Icon(Icons.Default.Check, contentDescription = "Selected", modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    showFilterMenu = false
+                                    scope.launch { fleet.repository.updateSettings { it.copy(nonGreenPRsOnly = !it.nonGreenPRsOnly) } }
                                 },
                             )
                             DropdownMenuItem(
@@ -661,6 +682,16 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                            if (nonGreenPRsOnly) {
+                                item(key = "chip-non-green-prs") {
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { scope.launch { fleet.repository.updateSettings { it.copy(nonGreenPRsOnly = false) } } },
+                                        label = { Text("Non-Green PRs Only") },
+                                        trailingIcon = { Icon(Icons.Default.Close, "Clear PR filter", Modifier.size(14.dp)) },
+                                    )
+                                }
+                            }
                             if (unreadCount > 0 || settings.unreadOnly) {
                                 item(key = "chip-unread") {
                                     FilterChip(
@@ -764,11 +795,7 @@ fun HomeScreen(
                                 askAgent,
                                 onShowAll = {
                                     query = ""
-                                    onLabelChange(null)
-                                    selectedTag = null
-                                    selectedDevice = null
-                                    selectedScope = null
-                                    scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false, onlineOnly = false) } }
+                                    clearAgentFilters()
                                 },
                             )
                         } else {
