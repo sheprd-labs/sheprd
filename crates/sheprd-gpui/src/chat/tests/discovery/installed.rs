@@ -42,7 +42,7 @@ fn chats_reuse_the_exact_acp_build_installed_for_phone_pairing() {
 
 #[test]
 fn remote_chats_prefer_the_suite_over_older_user_commands() -> anyhow::Result<()> {
-    use std::{fs, os::unix::fs::symlink, process::Command};
+    use std::{fs, process::Command};
 
     for suite in [
         ".local/share/sheprd/desktop/bin",
@@ -52,13 +52,16 @@ fn remote_chats_prefer_the_suite_over_older_user_commands() -> anyhow::Result<()
         for dir in [".herdr/bin", ".cargo/bin", ".local/bin", suite] {
             let bin = home.path().join(dir);
             fs::create_dir_all(&bin)?;
-            symlink(
+            // Scripts, not links to system tools: a multi-call coreutils
+            // refuses to run under another name.
+            crate::test_executable::write(
+                &bin.join("sheprd-acp"),
                 if dir == suite {
-                    "/bin/echo"
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\"\n"
                 } else {
-                    "/usr/bin/false"
+                    "#!/bin/sh\nexit 1\n"
                 },
-                bin.join("sheprd-acp"),
+                0o755,
             )?;
         }
         let locate = format!(

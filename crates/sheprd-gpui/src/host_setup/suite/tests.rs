@@ -80,8 +80,13 @@ fn suite_install_verifies_before_publishing_and_preserves_existing_tools() -> an
         "sheprd-machine-broker",
         "herdr-core",
     ] {
-        // macOS can refuse a relocated system executable. Keep it in place.
-        std::os::unix::fs::symlink("/bin/echo", bin.join(name))?;
+        // macOS can refuse a relocated system executable, and a multi-call
+        // coreutils refuses to run under another name, so use a script.
+        crate::test_executable::write(
+            &bin.join(name),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\"\n",
+            0o755,
+        )?;
     }
     let package = root.join("package.tar");
     assert!(
@@ -95,6 +100,34 @@ fn suite_install_verifies_before_publishing_and_preserves_existing_tools() -> an
     let links = root.join(".local/bin");
     fs::create_dir_all(&links)?;
     fs::write(links.join("herdr-core"), "custom")?;
+    // Only the tools the installer runs: a Sheprd installed on this computer
+    // must not be found on `PATH`.
+    let tools = root.join("tools");
+    fs::create_dir(&tools)?;
+    for name in [
+        "bsdtar",
+        "cat",
+        "dirname",
+        "ln",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "readlink",
+        "rm",
+        "rmdir",
+        "sha256sum",
+        "shasum",
+        "tar",
+    ] {
+        let found = ["/usr/bin", "/bin"]
+            .map(|dir| std::path::Path::new(dir).join(name))
+            .into_iter()
+            .find(|path| path.is_file());
+        if let Some(path) = found {
+            let body = format!("#!/bin/sh\nexec {} \"$@\"\n", path.display());
+            crate::test_executable::write(&tools.join(name), body, 0o755)?;
+        }
+    }
     let run = |sum: &str| -> anyhow::Result<bool> {
         let body = script(SuiteArchive::Arch, sum).replace(
             crate::remote_update::APP_CANDIDATES,
@@ -103,7 +136,7 @@ fn suite_install_verifies_before_publishing_and_preserves_existing_tools() -> an
         Ok(Command::new("/bin/sh")
             .env_clear()
             .env("HOME", root)
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", &tools)
             .args(["-ec", &body])
             .stdin(Stdio::from(fs::File::open(&package)?))
             .stderr(Stdio::inherit())

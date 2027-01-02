@@ -483,16 +483,22 @@ fn oversized_selection_is_refused_instead_of_silently_truncated() {
 
 #[test]
 fn ranges_never_include_hidden_preview_or_widget_sources() {
-    let (_, prepared, _) = prepare(vec![agent(
-        1,
-        concat!(
-            "before\n\n",
-            "```html\n<p>hidden HTML</p>\n```\n\n",
-            "```mermaid\ngraph LR; A-->B\n```\n\n",
-            "```herdr-ui\n{\"components\":[{\"type\":\"text\",\"text\":\"card\"}]}\n```\n\n",
-            "after",
-        ),
-    )]);
+    // Without the `diagram` feature a Mermaid fence is an ordinary code block,
+    // whose source is shown and copied.
+    let diagram = if cfg!(feature = "diagram") {
+        "```mermaid\ngraph LR; A-->B\n```\n\n"
+    } else {
+        ""
+    };
+    let text = [
+        "before\n\n",
+        "```html\n<p>hidden HTML</p>\n```\n\n",
+        diagram,
+        "```herdr-ui\n{\"components\":[{\"type\":\"text\",\"text\":\"card\"}]}\n```\n\n",
+        "after",
+    ]
+    .concat();
+    let (_, prepared, _) = prepare(vec![agent(1, &text)]);
     let mut selection = Selection::default();
     selection.select_all(prepared.text());
     assert_eq!(
