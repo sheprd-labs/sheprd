@@ -105,41 +105,51 @@ class Client:
         self.command("answer", permission=p["id"], option=option["id"])
         self.asked += 1
 
-    def prompt(self, text, row, server, monitor, cancel):
+    def prompt(self, text, row, server, monitor, cancel, usage):
         if server:
             server.gate = threading.Event()
         start = time.monotonic()
-        self.command("prompt", text=text)
         parts, tools = {}, set()
         summary = first = stopped = None
-        for change in self.changes():
-            if "permission" in change:
-                self.approve(change["permission"], bool(server and server.task == "tool"))
-            entry = change.get("entry", {})
-            kind = entry.get("kind", {})
-            if kind.get("type") == "agent":
-                parts[entry["id"]] = kind["text"]
-            elif change.get("change") == "append" and change["id"] in parts:
-                parts[change["id"]] += change["text"]
-            elif kind.get("type") == "turn":
-                summary = kind
-            elif kind.get("type") == "tool":
-                tools.add(kind["call_id"])
-            if first is None and any(p.strip() for p in parts.values()):
-                first = ms(start)
-                row.setdefault("first_ms", first)
-                if server:
-                    if not server.count or server.invalid:
-                        raise Failure("unexpected provider traffic")
-                    row.setdefault("delivery_ms", ms(server.received))
-                    if cancel:
-                        stopped = time.monotonic()
-                        self.command("cancel")
-                    else:
-                        server.gate.set()
-                if row["turns"] == 0 and not cancel:
-                    monitor.mark("stream")
-        elapsed = ms(start)
+        try:
+            self.command("prompt", text=text)
+            for change in self.changes():
+                if "permission" in change:
+                    self.approve(change["permission"], bool(server and server.task == "tool"))
+                entry = change.get("entry", {})
+                kind = entry.get("kind", {})
+                if kind.get("type") == "agent":
+                    parts[entry["id"]] = kind["text"]
+                elif change.get("change") == "append" and change["id"] in parts:
+                    parts[change["id"]] += change["text"]
+                elif kind.get("type") == "turn":
+                    summary = kind
+                elif kind.get("type") == "tool":
+                    tools.add(kind["call_id"])
+                if first is None and any(p.strip() for p in parts.values()):
+                    first = ms(start)
+                    row.setdefault("first_ms", first)
+                    if server:
+                        if not server.count or server.invalid:
+                            raise Failure("unexpected provider traffic")
+                        row.setdefault("delivery_ms", ms(server.received))
+                        if cancel:
+                            stopped = time.monotonic()
+                            self.command("cancel")
+                        else:
+                            server.gate.set()
+                    if row["turns"] == 0 and not cancel:
+                        monitor.mark("stream")
+        finally:
+            # Count observed work even on disconnect, refusal or a failed grade.
+            elapsed = ms(start)
+            row["elapsed_ms"] = round(row.get("elapsed_ms", 0) + elapsed, 3)
+            row["tool_calls"] += len(tools)
+            row["output_bytes"] += sum(len(text.encode()) for text in parts.values())
+            tokens = summary.get("tokens") if summary else None
+            usage.append(tokens if isinstance(tokens, dict) else None)
+        row["turns"] += 1
+        row["samples"].append(dict(first_ms=first, elapsed_ms=elapsed))
         if first is None:
             raise Failure("no visible reply")
         if not summary or summary.get("end") != ("cancelled" if cancel else "done"):
@@ -149,12 +159,7 @@ class Client:
             server.gate.set()
         if not server and not self.task_allows_tools and tools:
             raise Failure("used tools on a text-only task")
-        row["tool_calls"] += len(tools)
-        row["turns"] += 1
-        answer = "".join(parts.values()) if server else next(reversed(parts.values()))
-        row["output_bytes"] += sum(len(text.encode()) for text in parts.values())
-        row["samples"].append(dict(first_ms=first, elapsed_ms=elapsed))
-        return answer, summary.get("tokens")
+        return "".join(parts.values()) if server else next(reversed(parts.values()))
 
 
 @contextmanager
@@ -248,9 +253,7 @@ def check_setting(settings, category, expected):
     return False
 
 
-def exercise(args, agent, task, row, server):
-    from . import report
-
+def exercise(args, agent, task, row, server, usage):
     env = dict(PATH=PATH, HOME=str(HOME), LANG="C.UTF-8", XDG_STATE_HOME=str(HOME / "s"),
                XDG_CONFIG_HOME=str(HOME / "cfg"))
     flags = []
@@ -280,7 +283,7 @@ def exercise(args, agent, task, row, server):
     row["expected"] = len(prompts)
     deadline = time.monotonic() + args.timeout
     resume = None
-    answers, usage = [], []
+    answers = []
     for batch in ([[prompts[0]], prompts[1:]] if task == "resume" else [prompts]):
         with chat(agent, env, flags, deadline, row, resume) as (client, monitor):
             if args.live:
@@ -294,14 +297,8 @@ def exercise(args, agent, task, row, server):
                 raise Failure("resume replayed prompt")
             for text in batch:
                 cancel = task == "cancel" and not answers
-                if not answers:
-                    row["start"] = time.monotonic()
-                answer, tokens = client.prompt(text, row, server, monitor, cancel)
+                answer = client.prompt(text, row, server, monitor, cancel, usage)
                 answers.append(answer)
-                usage.append(tokens)
-                if args.live or len(usage) == len(prompts):
-                    row["tokens" if args.live else "fixture_tokens"] = report.usage(agent, usage)
-                row["elapsed_ms"] = round(sum(s["elapsed_ms"] for s in row["samples"]), 3)
                 if server:
                     number = len(answers) + (task == "tool")
                     first, tail = fixture.fragments(number)
@@ -323,10 +320,6 @@ def exercise(args, agent, task, row, server):
             time.sleep(.15)
             monitor.mark("idle")
     if args.live:
-        if row["tokens"]:
-            row["output_tokens_per_second"] = round(
-                row["tokens"]["output"] * 1000 / row["elapsed_ms"], 3
-            ) if row["tokens"]["output"] is not None and row["elapsed_ms"] else None
         if not tasks.grade(task, WORK, answers):
             raise Failure("task verification failed")
     elif task == "tool" and [(f.name, f.read_text()) for f in WORK.iterdir()] != [
@@ -335,6 +328,9 @@ def exercise(args, agent, task, row, server):
 
 
 def run(args, agent, task):
+    from . import report
+
+    usage = []
     HOME.mkdir(mode=0o700)
     WORK.mkdir(mode=0o700)
     row = dict(task=task, status="fail", turns=0, samples=[], tool_calls=0, output_bytes=0)
@@ -346,7 +342,7 @@ def run(args, agent, task):
         row.update(config)
     with (fixture.provider(agent, task, **config) if scripted else nullcontext()) as server:
         try:
-            exercise(args, agent, task, row, server)
+            exercise(args, agent, task, row, server, usage)
             row.update(status="pass")
         except Failure as exc:
             row["reason"] = str(exc)
@@ -360,11 +356,11 @@ def run(args, agent, task):
                 sizes = [sum(server.sizes)] if task == "tool" else server.sizes
                 for sample, size in zip(row["samples"], sizes):
                     sample["request_bytes"] = size
-            if "start" in row:
-                start = row.pop("start")
-                if row["status"] != "pass" and row["turns"] < row["expected"]:
-                    row["elapsed_ms"] = ms(start)
-                    row.pop("tokens", None)
+    if usage:
+        tokens = report.usage(agent, usage)
+        row["tokens" if args.live else "fixture_tokens"] = tokens
+        if args.live and tokens and tokens["output"] is not None and row["elapsed_ms"]:
+            row["output_tokens_per_second"] = round(tokens["output"] * 1000 / row["elapsed_ms"], 3)
     if scripted and row["status"] == "pass" and server.count != row["expected"] + (task == "tool"):
         row.update(status="fail", reason="unexpected extra provider request")
     if scripted and task != "cancel" and row["status"] == "pass":

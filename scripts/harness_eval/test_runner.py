@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 import urllib.request
 
+import bench_moltis_memory as memory
 from bench_moltis_memory import send
 import eval_harness as cli
 from . import fixture, isolation, runner
@@ -59,11 +60,65 @@ class DriverTests(unittest.TestCase):
             entry(peer, 5, "turn", end="done", tokens={"total": 9})
             idle(peer)
             row, server = empty_row(), fake_server()
-            result = client.prompt("hi", row, server, Mock(), False)
-            self.assertEqual(result, ("firstlast", {"total": 9}))
+            usage = []
+            result = client.prompt("hi", row, server, Mock(), False, usage)
+            self.assertEqual(result, "firstlast")
+            self.assertEqual(usage, [{"total": 9}])
             self.assertTrue(server.gate.is_set())
             self.assertEqual(row["tool_calls"], 1)
             self.assertNotIn("private", json.dumps(row))
+
+    def test_failed_live_turns_keep_work_and_require_complete_usage(self):
+        args = SimpleNamespace(live=True, model="test", reasoning="low", timeout=2)
+        for outcome in ("done", "failed", "disconnect"):
+            with (
+                self.subTest(outcome=outcome),
+                pair() as (client, peer),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(runner, "HOME", Path(tmp) / "home"),
+                patch.object(runner, "WORK", Path(tmp) / "task"),
+                patch("harness_eval.live.setup", return_value=[]),
+                patch.object(runner, "chat") as chat,
+            ):
+                chat.return_value.__enter__.return_value = client, Mock()
+                entry(peer, 1, "agent", text="READY")
+                entry(peer, 2, "turn", end="done", tokens={"total": 4})
+                idle(peer)
+                entry(peer, 3, "tool", call_id="read")
+                entry(peer, 4, "agent", text="é")
+                if outcome == "disconnect":
+                    peer.shutdown(socket.SHUT_WR)
+                else:
+                    entry(peer, 5, "turn", end=outcome, tokens={"total": 6})
+                    idle(peer)
+                row = runner.run(args, "codex", "correction")
+                self.assertEqual(row["status"], "fail")
+                self.assertEqual(row["tool_calls"], 1)
+                self.assertEqual(row["output_bytes"], 7)
+                self.assertGreaterEqual(row["elapsed_ms"], row["samples"][0]["elapsed_ms"])
+                if outcome == "disconnect":
+                    self.assertEqual(row["reason"], "chat disconnected")
+                    self.assertIsNone(row["tokens"])
+                else:
+                    self.assertIn("text-only" if outcome == "done" else "outcome", row["reason"])
+                    self.assertEqual(row["tokens"]["total"], 10)
+                    self.assertIsNone(row["tokens"]["output"])
+
+    def test_memory_measurements_use_separate_pid_namespaces(self):
+        def measure(cmd, **kwargs):
+            self.assertEqual(cmd[0], "bwrap")
+            self.assertIn("--unshare-pid", cmd)
+            self.assertEqual(cmd[cmd.index("--chats") + 1], "3")
+            size = 1 if cmd[-1] == "lumen" else 2
+            phases = ("ready", "stream-1", "idle-1", "per-chat")
+            return Mock(stdout=json.dumps({p: dict(pss=size, anon=size) for p in phases}))
+
+        argv = ["bench", __file__, __file__, "--runs", "2", "--turns", "1", "--chats", "3"]
+        with patch("sys.argv", argv), patch("builtins.print"), patch.object(
+                memory.subprocess, "run", side_effect=measure) as launch:
+            memory.main()
+        self.assertEqual([call.args[0][-1] for call in launch.call_args_list],
+                         ["lumen", "codex", "codex", "lumen"])
 
     def test_thought_alone_never_opens_the_gate(self):
         with pair() as (client, peer):
@@ -72,7 +127,7 @@ class DriverTests(unittest.TestCase):
             server = fake_server()
             row = empty_row()
             with self.assertRaisesRegex(runner.Failure, "no visible"):
-                client.prompt("hi", row, server, Mock(), False)
+                client.prompt("hi", row, server, Mock(), False, [])
             self.assertNotIn("first_ms", row)
             self.assertFalse(server.gate.is_set())
 
@@ -82,7 +137,7 @@ class DriverTests(unittest.TestCase):
             entry(peer, 3, "turn", end="done")
             idle(peer)
             with self.assertRaisesRegex(runner.Failure, "outcome"):
-                client.prompt("hi", empty_row(), fake_server(), Mock(), True)
+                client.prompt("hi", empty_row(), fake_server(), Mock(), True, [])
             self.assertEqual(read(peer)["text"], "hi")
             self.assertEqual(read(peer)["command"], "cancel")
 
@@ -202,10 +257,10 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(server.count, 1)
 
     def test_bad_token_total_fails_even_after_successful_answer(self):
-        def complete(args, agent, task, row, server):
+        def complete(args, agent, task, row, server, usage):
             server.count = 2
             row["expected"] = 1
-            row["fixture_tokens"] = {"total": 120}
+            usage.append({"total": 120})
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             runner, "HOME", Path(tmp) / "home"

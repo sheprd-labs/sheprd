@@ -254,7 +254,9 @@ their template. The driver never answers live shell or network approvals.
   forced exits, grading and sampling pauses between turns. Cancellation ends at
   idle. Output tokens/s includes all work in those turns.
 - The scorecard divides total measured work, including failed attempts, by
-  successful tasks. Incomplete totals show as unavailable. Fresh input includes
+  successful tasks. Tool calls and reply bytes include work observed before a
+  failure or disconnect. Token totals require usage for every attempted prompt.
+  Incomplete totals show as unavailable. Fresh input includes
   cache creation. Cached reads are separate. Reasoning is part of output.
   `--rates INPUT CACHED OUTPUT` takes estimated USD per million tokens in that
   order. Separate cache-write pricing, unreported auxiliary usage and provider

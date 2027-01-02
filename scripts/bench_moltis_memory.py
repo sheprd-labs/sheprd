@@ -24,7 +24,6 @@ import socket
 import statistics
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -206,7 +205,7 @@ def chat(agent, home, server, turns):
     env = prepare(home, f"http://127.0.0.1:{server.server_port}/v1", agent)
     command = "moltis" if agent == "lumen" else agent
     with subprocess.Popen(["sheprd-acp", "--headless", "--no-gateway", command],
-                          cwd=home, env=env, stdin=subprocess.DEVNULL,
+                          cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           start_new_session=True) as proc, socket.socket(socket.AF_UNIX) as sock:
         try:
             deadline = time.monotonic() + WAIT
@@ -268,22 +267,30 @@ def measure(agent, server, args):
         return single
 
 
-def run(args):
+def run(agent, args):
     if socket.if_nameindex() != [(1, "lo")]:
         raise RuntimeError("Expected private loopback")
-    results = {"lumen": [], "codex": []}
     with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
         server.gate = threading.Event()
         server.words = args.words
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for i in range(args.runs):
-                for agent in reversed(results) if i % 2 else results:
-                    sample_set = measure(agent, server, args)
-                    print(agent, json.dumps(sample_set), flush=True)
-                    results[agent].append(sample_set)
+            return measure(agent, server, args)
         finally:
             server.shutdown()
+
+
+def compare(args, sandbox):
+    results = {"lumen": [], "codex": []}
+    for i in range(args.runs):
+        for agent in reversed(results) if i % 2 else results:
+            # Wait for the whole PID namespace to exit, including agents that
+            # created their own process groups. Only concurrent chats share PSS.
+            proc = subprocess.run([*sandbox, agent], env={"PATH": "/usr/bin:/bin"},
+                                  stdout=subprocess.PIPE, check=True)
+            sample_set = json.loads(proc.stdout)
+            print(agent, json.dumps(sample_set), flush=True)
+            results[agent].append(sample_set)
     phases = ["ready", f"stream-{args.turns}", f"idle-{args.turns}"]
     if args.chats > 1:
         phases.append("per-chat")
@@ -298,8 +305,12 @@ def run(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("helper", type=Path)
-    p.add_argument("codex", type=Path)
+    inside = Path(__file__) == Path("/bench/run.py")
+    if inside:
+        p.add_argument("agent", choices=("lumen", "codex"))
+    else:
+        p.add_argument("helper", type=Path)
+        p.add_argument("codex", type=Path)
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--turns", type=int, default=3)
     p.add_argument("--words", type=int, default=1024)
@@ -307,23 +318,23 @@ def main():
     args = p.parse_args()
     if min(args.runs, args.turns, args.words, args.chats) < 1:
         p.error("positive counts required")
-    if Path(__file__) == Path("/bench/run.py"):
-        run(args)
+    if inside:
+        print(json.dumps(run(args.agent, args)))
         return
     with tempfile.TemporaryDirectory() as tmp:
         files = [(args.helper, "sheprd-acp"), (args.codex, "codex"), (Path(__file__), "run.py")]
         for binary, name in files:
             shutil.copy(binary, Path(tmp) / name)
-        status = subprocess.run([
+        compare(args, [
             "bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--ro-bind", "/etc/ssl", "/etc/ssl", "--ro-bind", "/etc/passwd", "/etc/passwd",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--ro-bind", tmp, "/bench", "--chdir", "/tmp",
-            "/usr/bin/python3", "/bench/run.py", *sys.argv[1:],
-        ], env={"PATH": "/usr/bin:/bin"})
-        raise SystemExit(status.returncode)
+            "/usr/bin/python3", "/bench/run.py", "--turns", str(args.turns),
+            "--words", str(args.words), "--chats", str(args.chats),
+        ])
 
 
 if __name__ == "__main__":
