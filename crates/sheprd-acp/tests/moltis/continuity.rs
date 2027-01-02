@@ -60,7 +60,6 @@ fn private_tool_state_survives_resume_but_never_follows_a_model_switch() {
     let first = Endpoint::save(root, "First");
     let second = Endpoint::save(root, "Second");
     let mut chat = Chat::open(root, None);
-    let session = chat.transcript.session.as_ref().unwrap().id.clone();
     chat.select("model", &first.choice);
     chat.prompt("public prompt");
     let (socket, _) = completion(&first.listener);
@@ -69,7 +68,7 @@ fn private_tool_state_survives_resume_but_never_follows_a_model_switch() {
     let (socket, body) = completion(&first.listener);
     check_tool(&body, true);
     respond(&mut chat, socket);
-    drop(chat);
+    let session = restart::kill(chat, root);
 
     let mut chat = Chat::open(root, Some(&session));
     let replay = format!("{:?}", chat.transcript.entries);
@@ -79,7 +78,7 @@ fn private_tool_state_survives_resume_but_never_follows_a_model_switch() {
     check_tool(&body, true);
     respond(&mut chat, socket);
     chat.select("model", &second.choice);
-    drop(chat);
+    assert_eq!(restart::kill(chat, root), session);
 
     let mut chat = Chat::open(root, Some(&session));
     chat.prompt("denied prompt");
@@ -106,7 +105,7 @@ fn private_tool_state_survives_resume_but_never_follows_a_model_switch() {
     let (socket, body) = completion(&second.listener);
     check_tool(&body, false);
     respond(&mut chat, socket);
-    drop(chat);
+    assert_eq!(restart::kill(chat, root), session);
     let mut chat = Chat::open(root, Some(&session));
     chat.prompt("continue here");
     let (socket, body) = completion(&second.listener);
@@ -193,7 +192,6 @@ fn interrupt(cancel: bool) {
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let root = tmp.path();
     let (mut chat, listener) = children::fixture(root);
-    let session = chat.transcript.session.as_ref().unwrap().id.clone();
     chat.prompt("write once");
     let (socket, _) = completion(&listener);
     steer(&mut chat);
@@ -217,7 +215,7 @@ fn interrupt(cancel: bool) {
         chat.send(chat::Command::Cancel);
         chat.until(|t| t.status == Status::Idle);
     }
-    drop(chat);
+    let session = restart::kill(chat, root);
     next.set_read_timeout(Some(WAIT)).unwrap();
     assert_eq!(next.read(&mut [0; 1]).unwrap(), 0);
     let mut chat = Chat::open(root, Some(&session));

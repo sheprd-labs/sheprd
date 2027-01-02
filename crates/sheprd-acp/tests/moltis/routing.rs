@@ -148,7 +148,6 @@ fn consent_survives_resume_but_a_changed_route_requires_confirmation() {
     let root = tmp.path();
     let primary = Endpoint::save(root, "A");
     let mut chat = Chat::open(root, None);
-    let session = chat.transcript.session.as_ref().unwrap().id.clone();
     let fallback = Endpoint::save(root, "B");
     primary.tune(root, json!({"fallbacks":[fallback.choice]}));
     chat.prompt("decline");
@@ -162,7 +161,7 @@ fn consent_survives_resume_but_a_changed_route_requires_confirmation() {
     delta(&mut reply, json!({"content":"OK"}));
     finish(reply, "stop");
     chat.until(|t| t.status == Status::Idle);
-    drop(chat);
+    let session = restart::kill(chat, root);
     let mut chat = Chat::open(root, Some(&session));
     chat.prompt("continue");
     let listener = primary.listener.try_clone().unwrap();

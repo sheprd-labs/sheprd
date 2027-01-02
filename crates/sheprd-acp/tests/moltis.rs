@@ -423,7 +423,6 @@ fn progressive_tool_turn_resume_and_cancel() {
     );
     std::fs::write(root.join("note.txt"), "fixture value").unwrap();
     let mut chat = Chat::open(root, None);
-    let id = chat.transcript.session.as_ref().unwrap().id.clone();
     chat.prompt("read note.txt");
     chat.until(|t| answer(t) == "Checking ");
     assert!(
@@ -444,7 +443,7 @@ fn progressive_tool_turn_resume_and_cancel() {
     chat.until(|t| t.status == Status::Idle);
     assert_eq!(answer(&chat.transcript), "Checking Found it.");
     assert!(chat.transcript.entries.iter().any(|e| matches!(&e.kind,EntryKind::Turn(turn) if turn.end==TurnEnd::Done && turn.tokens.is_some_and(|tokens|tokens.total==18))));
-    drop(chat);
+    let id = restart::kill(chat, root);
     let mut chat = Chat::open(root, Some(&id));
     assert_eq!(answer(&chat.transcript), "Checking Found it.");
     chat.prompt("continue");

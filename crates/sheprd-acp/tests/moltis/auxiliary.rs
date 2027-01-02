@@ -70,8 +70,7 @@ fn title_receives_only_approved_answer_excerpt_and_updates_session() {
             |e| matches!(&e.kind,EntryKind::Turn(t) if t.tokens.is_some_and(|u|u.total==total))
         ));
         if allow {
-            let id = chat.transcript.session.as_ref().unwrap().id.clone();
-            drop(chat);
+            let id = restart::kill(chat, root);
             let mut resumed = Chat::open(root, Some(&id));
             resumed
                 .until(|t| t.session.as_ref().unwrap().title.as_deref() == Some("Helpful title"));

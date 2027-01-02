@@ -109,7 +109,6 @@ fn terminal(chat: &mut Chat, id: &str, state: ActivityState) {
 fn completion_is_private_and_result_requires_separate_approval_even_after_resume() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let (mut chat, listener) = fixture(root.path());
-    let session = chat.transcript.session.as_ref().unwrap().id.clone();
     let (id, mut child) = launch(&mut chat, &listener, "Summarize an apple");
     delta(
         &mut child,
@@ -128,7 +127,7 @@ fn completion_is_private_and_result_requires_separate_approval_even_after_resume
             .contains("9 tokens")
     );
     unused(&listener);
-    drop(chat);
+    let session = restart::kill(chat, root.path());
     let mut chat = Chat::open(root.path(), Some(&session));
     unused(&listener);
     let task = json!({"task_id":id});
@@ -280,10 +279,9 @@ fn stop_when_idle_only_cancels_the_selected_task_and_concurrency_is_bounded() {
 fn restart_marks_work_interrupted_and_never_reissues_it() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let (mut chat, listener) = fixture(root.path());
-    let session = chat.transcript.session.as_ref().unwrap().id.clone();
     let (task_id, mut child) = launch(&mut chat, &listener, "Do this only once");
     delta(&mut child, json!({"content":"Unfinished answer"}));
-    drop(chat);
+    let session = restart::kill(chat, root.path());
     let mut byte = [0];
     match child.read(&mut byte) {
         Ok(0) => {}
@@ -304,6 +302,7 @@ fn restart_marks_work_interrupted_and_never_reissues_it() {
         assert_eq!(outcome["result"]["status"], "interrupted");
         assert!(outcome["result"]["text"].is_null());
         unused(&listener);
+        assert_eq!(restart::kill(chat, root.path()), session);
     }
 }
 
