@@ -158,6 +158,7 @@ pub(super) async fn next_event(
     }
 }
 
+#[cfg(unix)]
 pub(super) fn wait_until(
     cx: &mut VisualTestContext,
     ready: impl Fn(&mut VisualTestContext) -> bool,

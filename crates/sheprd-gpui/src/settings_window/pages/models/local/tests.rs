@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used)]
 use super::super::{
     Section,
-    tests::{click, fixture, wait_until},
+    tests::{click, fixture},
 };
 use super::{Edit, KIND, LocalAction, LocalModel, LocalState, Operation, Snapshot};
 use crate::settings_window::tests::skill_fixture;
-use gpui::{TestAppContext, VisualTestContext, px, size};
+use gpui::{TestAppContext, px, size};
 use sheprd_client::providers::{LocalSearchResult, LocalSuggestion, Model, ModelStatus, Provider};
 
 #[cfg(target_os = "linux")]
@@ -139,6 +139,9 @@ fn network_queries_files_and_removal_require_separate_reviews(cx: &mut TestAppCo
 fn synthetic_helper_drives_status_load_options_cancel_refresh_and_selection(
     cx: &mut TestAppContext,
 ) {
+    use super::super::tests::wait_until;
+    use gpui::VisualTestContext;
+
     let tmp = tempfile::tempdir().unwrap();
     let helper = tmp.path().join("models");
     let mut saved = local_fixture();
