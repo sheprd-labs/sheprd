@@ -293,7 +293,10 @@ pub(super) fn prepare(
         version: offer.manifest.version.clone(),
         manifest: offer.manifest_bytes.clone(),
         signature: offer.signature.clone(),
-        args: env::args_os().skip(1).map(OsString::into_vec).collect(),
+        args: crate::restart::args()
+            .into_iter()
+            .map(OsString::into_vec)
+            .collect(),
         cwd: env::current_dir().map_err(io)?.into_os_string().into_vec(),
         token,
     };

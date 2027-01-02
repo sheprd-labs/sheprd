@@ -563,14 +563,7 @@ pub(crate) fn run() -> std::process::ExitCode {
         match crate::control::send_link(&link) {
             Ok(_) => return std::process::ExitCode::SUCCESS,
             Err(crate::Error::Control(crate::control::Error::Unavailable { .. })) => {
-                // Moonframe reads the process's own arguments and knows no
-                // Sheprd links, so a fresh app is started without any and
-                // handed the link. A shared session's secret must not stay in this
-                // process's arguments for as long as the app runs.
-                #[cfg(any(windows, target_os = "linux"))]
-                if (crate::link::handoff::wanted(&link) || cfg!(feature = "moonframe"))
-                    && let Some(exit) = crate::link::handoff::through_new_app(&link)
-                {
+                if let Some(exit) = crate::link::handoff::start_app(&link) {
                     return exit;
                 }
                 pending_link = Some(link);

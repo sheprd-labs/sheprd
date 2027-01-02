@@ -188,11 +188,35 @@ pub(crate) fn origin<'a>(
 }
 
 pub(crate) fn main_windows(cx: &App) -> Vec<MainWindow> {
-    let active = cx.active_window();
+    let active = cx.active_window().map(|window| window.window_id());
+    // Where the platform says: with Settings in front, the main window last
+    // used is the next one down.
+    let stack: Vec<_> = cx
+        .window_stack()
+        .unwrap_or_default()
+        .iter()
+        .map(|window| window.window_id())
+        .collect();
     let mut windows = MainWindow::all(cx);
     // The frontmost window wins a workspace that several windows show.
-    windows.sort_by_key(|handle| Some(handle.window_id()) != active.map(|a| a.window_id()));
+    windows.sort_by_key(|window| front_rank(window.window_id(), active, &stack));
     windows
+}
+
+/// Sorts the window `id` by how far from the front it is: the active one, then
+/// those in `stack` front to back, then any the platform did not place.
+fn front_rank(
+    id: gpui::WindowId,
+    active: Option<gpui::WindowId>,
+    stack: &[gpui::WindowId],
+) -> (bool, usize) {
+    (
+        active != Some(id),
+        stack
+            .iter()
+            .position(|other| *other == id)
+            .unwrap_or(usize::MAX),
+    )
 }
 
 pub(crate) use server::{Claim, claim, install};
@@ -200,6 +224,26 @@ pub(crate) use server::{Claim, claim, install};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_windows_are_ranked_front_to_back_behind_another_kind_of_window() {
+        let [settings, oldest, last_used, unplaced] = [1, 2, 3, 4].map(gpui::WindowId::from);
+        let ranked = |active, stack: &[gpui::WindowId]| {
+            let mut windows = [oldest, last_used, unplaced];
+            windows.sort_by_key(|id| front_rank(*id, active, stack));
+            windows
+        };
+        assert_eq!(
+            ranked(Some(settings), &[settings, last_used, oldest]),
+            [last_used, oldest, unplaced]
+        );
+        assert_eq!(
+            ranked(Some(unplaced), &[last_used, oldest]),
+            [unplaced, last_used, oldest]
+        );
+        // No stack, as on Wayland: the active one, then as they were opened.
+        assert_eq!(ranked(Some(last_used), &[]), [last_used, oldest, unplaced]);
+    }
 
     #[test]
     fn echoed_identifiers_are_short_and_printable() {

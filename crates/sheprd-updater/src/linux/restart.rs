@@ -39,7 +39,7 @@ pub(crate) fn relaunch(executable: &Path) -> Result<RestartGuard> {
     let mut child = sheprd_client::new_command(executable)
         .arg(FLAG)
         .arg(std::process::id().to_string())
-        .args(env::args_os().skip(1))
+        .args(crate::restart::args())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

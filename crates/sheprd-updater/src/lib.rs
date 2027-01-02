@@ -13,6 +13,7 @@ mod product;
 mod progress;
 mod quota;
 mod reason;
+mod restart;
 mod schedule;
 pub use authorize::Credential;
 pub use channel::UpdateChannel;
@@ -22,6 +23,7 @@ pub use product::{Placement, Product};
 pub use progress::Progress;
 pub use quota::{AnonymousQuota, anonymous_quota};
 pub use reason::{Disabled, Failure};
+pub use restart::{LAYOUT_RECOVERY, NO_USER};
 #[cfg(unix)]
 mod brew;
 #[cfg(unix)]

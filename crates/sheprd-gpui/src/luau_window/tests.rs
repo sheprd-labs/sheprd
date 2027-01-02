@@ -188,6 +188,7 @@ fn every_launch_of_the_app_opens_the_luau_window_on_its_target() {
         &["--check"],
         &["--new-instance"],
         &["--no-user"],
+        &["--no-user", "--layout-recovery"],
         // Does nothing any more, and must not keep the app from opening.
         &["--classic"],
         &["--classic", "--new-instance"],
@@ -200,6 +201,11 @@ fn every_launch_of_the_app_opens_the_luau_window_on_its_target() {
     assert!(matches!(
         opens(&["--session", "work"]),
         Some(ConnectTarget::Session { name, development: false }) if name == "work"
+    ));
+    // As the window is started for `--dev`.
+    assert!(matches!(
+        opens(&["--session", "work", "--dev-session"]),
+        Some(ConnectTarget::Session { name, development: true }) if name == "work"
     ));
     assert!(matches!(
         opens(&["--socket", "/tmp/c.sock", "--no-user"]),

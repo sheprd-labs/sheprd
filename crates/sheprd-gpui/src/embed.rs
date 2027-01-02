@@ -137,18 +137,25 @@ fn forward_menu_actions(cx: &mut App) {
             if SENDING.get() {
                 return;
             }
-            let Some(front) = crate::control::main_windows(cx).into_iter().next() else {
-                return;
-            };
-            let Ok(focus) = front.read(cx).map(|view| view.focus.clone()) else {
-                return;
-            };
             let action = action.boxed_clone();
-            SENDING.set(true);
-            let _ = front.handle().update(cx, |_, window, cx| {
-                focus.dispatch_action(action.as_ref(), window, cx);
+            // A key pressed in the layout comes here while its window is being
+            // updated, and that window cannot be updated again until it is done.
+            cx.defer(move |cx| {
+                let Some(front) = crate::control::main_windows(cx).into_iter().next() else {
+                    return;
+                };
+                let Ok(focus) = front.read(cx).map(|view| view.focus.clone()) else {
+                    return;
+                };
+                SENDING.set(true);
+                let sent = front.handle().update(cx, |_, window, cx| {
+                    focus.dispatch_action(action.as_ref(), window, cx);
+                });
+                SENDING.set(false);
+                if let Err(error) = sent {
+                    tracing::warn!(action = action.name(), %error, "Cannot send the action to the window");
+                }
             });
-            SENDING.set(false);
         });
     }
     use crate::actions::{

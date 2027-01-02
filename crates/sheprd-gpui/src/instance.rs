@@ -52,27 +52,38 @@ pub(crate) const NEW_INSTANCE: &str = "--new-instance";
 #[cfg(feature = "moonframe")]
 const NEW_INSTANCE_ENV: &str = "SHEPRD_NEW_INSTANCE";
 
-/// `args` without [`NEW_INSTANCE`], or `None` when they do not hold it.
+/// What `--dev` is called in the arguments of an app showing the Luau window.
+pub(crate) const DEV_SESSION: &str = "--dev-session";
+
+/// `args` as Moonframe can read them, or `None` when they already are:
+/// without [`NEW_INSTANCE`], which it does not know, and with [`DEV_SESSION`]
+/// for `--dev`, which would turn on its own Developer Mode.
 #[cfg(any(feature = "moonframe", test))]
-fn without_flag(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
-    args.iter().any(|arg| arg == NEW_INSTANCE).then(|| {
-        args.iter()
-            .filter(|arg| *arg != NEW_INSTANCE)
-            .cloned()
-            .collect()
-    })
+fn for_moonframe(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
+    let plain: Vec<_> = args
+        .iter()
+        .filter(|arg| *arg != NEW_INSTANCE)
+        .map(|arg| {
+            if arg == "--dev" {
+                DEV_SESSION.into()
+            } else {
+                arg.clone()
+            }
+        })
+        .collect();
+    (plain != args).then_some(plain)
 }
 
-/// Restarts this app without [`NEW_INSTANCE`] when `args` hold it, for the
-/// Luau window: Moonframe reads the process's own arguments and refuses any
-/// it does not know. The restarted app has no bring-forward step to skip,
+/// Restarts this app with arguments Moonframe can read when `args` are not,
+/// for the Luau window: it reads the process's own. An app restarted without
+/// [`NEW_INSTANCE`] has no bring-forward step to skip,
 /// and becomes secondary as any launch beside a live app does
 /// ([`claim`]). Returns the launch's exit status, or `None` to go on.
 #[cfg(feature = "moonframe")]
 pub(crate) fn relaunch_for_moonframe(
     args: &[std::ffi::OsString],
 ) -> Option<std::process::ExitCode> {
-    Some(relaunch(&without_flag(args)?, true))
+    Some(relaunch(&for_moonframe(args)?, wants_new(args)))
 }
 
 /// Runs this app again with `args` in place of this process, or beside it

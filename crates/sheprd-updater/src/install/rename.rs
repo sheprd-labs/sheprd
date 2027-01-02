@@ -163,7 +163,7 @@ const REOPENED: brew::Alerts = brew::Alerts {
 /// Opens this very copy again once this process exits, as it was started.
 pub(crate) fn reopen(product: Product) -> Result<()> {
     let bundle = location::mac_bundle(product, &std::env::current_exe().map_err(io)?)?;
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args = crate::restart::args();
     // A folder that is gone must not keep the app closed.
     let cwd = std::env::current_dir().unwrap_or_default();
     brew::schedule_relaunch(

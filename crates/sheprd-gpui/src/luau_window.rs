@@ -481,6 +481,8 @@ pub(crate) fn run(args: &[std::ffi::OsString], target: ConnectTarget) -> ExitCod
         .version(crate::constants::APP_VERSION)
         // Sheprd's own options, which `opens` has read already.
         .option("classic", OptionTakes::Flag)
+        .option("dev-session", OptionTakes::Flag)
+        .option("layout-recovery", OptionTakes::Flag)
         .option("session", OptionTakes::Value)
         .option("socket", OptionTakes::Value)
         // The sparkles: ask an agent to change the layout or add something.

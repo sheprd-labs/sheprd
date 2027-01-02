@@ -11,13 +11,18 @@ fn only_the_flag_asks_for_a_new_app() {
 }
 
 #[test]
-fn the_moonframe_relaunch_drops_only_the_flag() {
+fn the_moonframe_relaunch_changes_only_what_moonframe_cannot_read() {
     let args = |list: &[&str]| list.iter().map(Into::into).collect::<Vec<_>>();
-    assert_eq!(without_flag(&args(&["--new-instance"])), Some(args(&[])));
+    assert_eq!(for_moonframe(&args(&["--new-instance"])), Some(args(&[])));
     assert_eq!(
-        without_flag(&args(&["--dev", "--new-instance"])),
-        Some(args(&["--dev"]))
+        for_moonframe(&args(&["--session", "work", "--dev", "--new-instance"])),
+        Some(args(&["--session", "work", "--dev-session"]))
     );
-    assert_eq!(without_flag(&args(&[])), None);
-    assert_eq!(without_flag(&args(&["--check"])), None);
+    // Started again once, not over and over.
+    assert_eq!(
+        for_moonframe(&args(&["--session", "work", "--dev-session"])),
+        None
+    );
+    assert_eq!(for_moonframe(&args(&[])), None);
+    assert_eq!(for_moonframe(&args(&["--check"])), None);
 }

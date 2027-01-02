@@ -31,7 +31,8 @@ the layout written out to run in `~/.cache/sheprd`, and each mod's state in
 - A `main.luau` or component of yours that keeps the whole window from being
   drawn is left out, with your other copies: Sheprd opens its own layout and
   says so. It checks this before the window opens, only when you have such a
-  copy, with `sheprd --check`; that takes about half a second.
+  copy, with `sheprd --check`; that takes about half a second. It looks
+  again at the next launch, also when an update starts Sheprd again.
 
 `sheprd --no-user` opens the window without any of your copies, whatever state
 they are in. That launch does not keep the window's place.

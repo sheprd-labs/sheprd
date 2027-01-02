@@ -13,8 +13,9 @@ use std::{
 
 /// Moonframe's option that loads the layout, says what is wrong, and exits.
 pub(super) const CHECK: &str = "--check";
-/// Moonframe's option that leaves out the person's own copies.
-pub(super) const NO_USER: &str = "--no-user";
+/// Moonframe's option that leaves out the person's own copies, and the mark of
+/// a launch given it by [`relaunch_without_copies`] rather than by the person.
+pub(super) use crate::updater::{LAYOUT_RECOVERY, NO_USER};
 /// How long a check may hold up a launch. One that takes longer settles
 /// nothing, and the window opens as it would have without it.
 const CHECK_WAIT: Duration = Duration::from_secs(5);
@@ -64,18 +65,21 @@ pub(crate) fn relaunch_without_copies(args: &[OsString]) -> Option<ExitCode> {
         folder.display(),
     );
     let mut args = args.to_vec();
-    args.push(NO_USER.into());
+    args.extend([NO_USER, LAYOUT_RECOVERY].map(OsString::from));
     Some(crate::instance::relaunch(&args, false))
 }
 
-/// The folder whose copies a launch with `args` leaves out, if it has any the
-/// window would be built from, for the window to say so.
+/// The folder whose copies a launch with `args` leaves out because they cannot
+/// be drawn, for the window to say so. The person who typed [`NO_USER`] knows.
 pub(super) fn left_out(args: &[OsString]) -> Option<PathBuf> {
-    args.iter()
-        .any(|arg| arg == NO_USER)
-        .then(|| Folder::Config.find(|name| std::env::var_os(name)))
-        .flatten()
-        .filter(|folder| shell_changed(folder))
+    recovered_from(args, Folder::Config.find(|name| std::env::var_os(name)))
+}
+
+fn recovered_from(args: &[OsString], folder: Option<PathBuf>) -> Option<PathBuf> {
+    if !args.iter().any(|arg| arg == LAYOUT_RECOVERY) {
+        return None;
+    }
+    folder.filter(|folder| shell_changed(folder))
 }
 
 /// What a `--check` of the layout says keeps the window from being drawn.

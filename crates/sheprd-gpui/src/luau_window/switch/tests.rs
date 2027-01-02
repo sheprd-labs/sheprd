@@ -70,9 +70,18 @@ fn a_check_that_never_ends_holds_the_launch_no_longer_than_its_wait() {
 }
 
 #[test]
-fn only_a_launch_without_the_copies_names_them() {
-    assert_eq!(left_out(&[]), None);
-    assert_eq!(left_out(&["--new-instance".into()]), None);
+fn only_a_launch_that_could_not_draw_the_copies_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("main.luau"), "").unwrap();
+    let says = |args: &[&str]| {
+        let args: Vec<OsString> = args.iter().map(Into::into).collect();
+        recovered_from(&args, Some(folder.path().to_owned())).is_some()
+    };
+    assert!(says(&["--no-user", "--layout-recovery"]));
+    // The person left them out, and nothing may be wrong with them.
+    assert!(!says(&["--no-user"]));
+    assert!(!says(&["--new-instance"]));
+    assert!(!says(&[]));
     // Already without them: never checked or started again.
     assert!(relaunch_without_copies(&[NO_USER.into()]).is_none());
 }
