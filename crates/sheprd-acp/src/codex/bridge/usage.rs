@@ -8,8 +8,25 @@ use sheprd_chat_protocol::Tokens;
 use super::{Bridge, Out, out};
 
 #[derive(Debug, Default)]
+enum Baseline {
+    #[default]
+    Unknown,
+    Prior(Tokens),
+    Observed(Tokens),
+}
+
+impl Baseline {
+    fn counts(&self) -> Option<Tokens> {
+        match self {
+            Self::Unknown => None,
+            Self::Prior(n) | Self::Observed(n) => Some(*n),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub(super) struct Usage {
-    baseline: Option<Tokens>,
+    baseline: Baseline,
     prompt: Option<Tokens>,
     last: Option<Tokens>,
     provisional: Option<Tokens>,
@@ -18,7 +35,11 @@ pub(super) struct Usage {
 impl Usage {
     pub(super) fn open(fresh: bool) -> Self {
         Self {
-            baseline: fresh.then(Tokens::default),
+            baseline: if fresh {
+                Baseline::Prior(Tokens::default())
+            } else {
+                Baseline::Unknown
+            },
             ..Self::default()
         }
     }
@@ -34,9 +55,12 @@ impl Usage {
         if !running {
             // Resume can replay the previous turn before the new turn starts.
             if let Some(total) = total
-                && self.baseline.is_none_or(|prev| total.total >= prev.total)
+                && self
+                    .baseline
+                    .counts()
+                    .is_none_or(|prev| total.total >= prev.total)
             {
-                self.baseline = Some(total);
+                self.baseline = Baseline::Prior(total);
             }
             return;
         }
@@ -55,7 +79,9 @@ impl Usage {
 
         let prior_last = self.last;
         self.last = last;
-        if let Some(before) = self.baseline.replace(now) {
+        let previous = self.baseline.counts();
+        self.baseline = Baseline::Observed(now);
+        if let Some(before) = previous {
             // Compaction can change 'last' to a context estimate while
             // leaving the cumulative counters unchanged.
             if now.total == before.total {
@@ -85,9 +111,11 @@ impl Usage {
 
     pub(super) fn finish_prompt(&mut self) -> Option<Value> {
         // A missing final counter must not spill usage into the next turn.
-        if self.prompt.is_none() || self.provisional.is_some() {
-            self.baseline = None;
-        }
+        // An unchanged total still confirms the baseline after compaction.
+        self.baseline = match self.baseline {
+            Baseline::Observed(n) if self.provisional.is_none() => Baseline::Prior(n),
+            _ => Baseline::Unknown,
+        };
         self.commit_provisional();
         let n = self.prompt.take()?;
         Some(json!({

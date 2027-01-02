@@ -155,3 +155,17 @@ fn returning_cumulative_counters_replace_provisional_generations() {
         assert_eq!(finish(&mut bridge, "completed")["totalTokens"], 360);
     }
 }
+
+#[test]
+fn unchanged_compaction_preserves_the_baseline_for_the_next_prompt() {
+    let mut bridge = resumed();
+    report(&mut bridge, "old", counts(10), counts(1));
+    prompt(&mut bridge, 2);
+    report(&mut bridge, "turn-1", counts(10), counts(1));
+    assert!(finish(&mut bridge, "completed").is_null());
+
+    prompt(&mut bridge, 2);
+    report(&mut bridge, "turn-1", counts(10), counts(1));
+    report(&mut bridge, "turn-1", counts(11), counts(1));
+    assert_eq!(finish(&mut bridge, "completed")["totalTokens"], 120);
+}
