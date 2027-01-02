@@ -11,25 +11,15 @@ private struct AgentRowFooter<Status: View>: View {
     var showsPullRequest: Bool
     @ViewBuilder var status: () -> Status
 
-    private var showsBadge: Bool {
-        showsPullRequest && WorkspacePullRequestBadge.shows(for: workspace)
-    }
-
     var body: some View {
-        let showName = showsWorkspace && RowText.showsWorktree(workspace)
-        if showName || showsBadge {
-            HStack(spacing: 6) {
-                if showName {
-                    RowPlace.workspace(workspace)
-                        .font(appFont.font(for: .caption))
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityValue(!showsPullRequest && workspace.merged ? "Pull request merged" : "")
-                }
-                Spacer(minLength: 0)
-                if showsBadge { WorkspacePullRequestBadge(workspace: workspace).fixedSize() }
-            }
-            .padding(.top, 1)
+        if showsWorkspace && RowText.showsWorktree(workspace) {
+            RowPlace.workspace(workspace)
+                .font(appFont.font(for: .caption))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityValue(!showsPullRequest && workspace.merged ? "Pull request merged" : "")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 1)
         }
         if !hostname.isEmpty {
             let name = Text(hostname)
@@ -52,6 +42,28 @@ private struct AgentRowFooter<Status: View>: View {
         }
         AgentLabels(tags: tags)
     }
+}
+
+/// A row's title line, ending in its worktree's pull request. At the
+/// largest text sizes the badge has a line above, so the title keeps its room.
+private struct AgentRowTitle<Title: View>: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    var workspace: Home.Workspace
+    var showsPullRequest: Bool
+    @ViewBuilder var title: () -> Title
+
+    var body: some View {
+        let shown = showsPullRequest && WorkspacePullRequestBadge.shows(for: workspace)
+        if shown, textSize.isAccessibilitySize {
+            badge.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            title()
+            if shown, !textSize.isAccessibilitySize { badge }
+        }
+    }
+
+    private var badge: some View { WorkspacePullRequestBadge(workspace: workspace).fixedSize() }
 }
 
 private struct AgentLabels: View {
@@ -129,9 +141,9 @@ struct ChatRowLabel: View {
 
     var body: some View {
         let line = item.statusLine
-        // Keep the title and preview full width. The footer carries the clock.
+        // Keep the preview full width. The footer carries the clock.
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            AgentRowTitle(workspace: item.workspace, showsPullRequest: showsPullRequest) {
                 if let role { RoleBadge(role: role, side: Tokens.Size.agentIconSmall).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 } }
                 RowMarkdownText.text(title).lineLimit(RowLines.clamped(titleLines))
                     .font(appFont.font(for: .body, weight: item.unread ? .semibold : .regular))
@@ -344,9 +356,11 @@ struct AgentTerminalRowLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(item.title).lineLimit(RowLines.clamped(titleLines))
-                .font(appFont.font(for: .body, weight: item.unread ? .semibold : .regular))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            AgentRowTitle(workspace: item.workspace, showsPullRequest: showsPullRequest) {
+                Text(item.title).lineLimit(RowLines.clamped(titleLines))
+                    .font(appFont.font(for: .body, weight: item.unread ? .semibold : .regular))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             Text("\(Image(systemName: "apple.terminal")) \(preview)")
                 .font(appFont.font(for: .subheadline))
                 .foregroundStyle(item.unread ? .primary : .secondary)

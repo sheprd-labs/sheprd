@@ -51,7 +51,7 @@ class AgentFooterTest {
     val rules = compose.declared()
 
     private val workspace = Home.Workspace(
-        id = "w1", cwd = "/demo", label = "Android sign-in and nearby device discovery",
+        id = "w1", cwd = "/demo", label = "Android sign-in and nearby device discovery on older phones",
         pullRequest = Home.PullRequest(841, "https://example.com/pull/841", Home.PullRequest.Tone.READY),
     )
     private val chat = ChatItem(
@@ -65,7 +65,7 @@ class AgentFooterTest {
     private fun bounds(text: String) = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
     @Test
-    fun workspaceWrapsBesideTheBadgeAboveHostAndStatus() {
+    fun badgeEndsTheTitleAndWorkspaceWrapsAboveHostAndStatus() {
         val terminal = TerminalItem(
             DemoData.laptop.copy(name = "laptop"), workspace.copy(label = "Release checks", pullRequest = null),
             Home.TerminalRow(
@@ -121,8 +121,10 @@ class AgentFooterTest {
         val host = bounds("studio")
         val status = bounds("Finished")
         assertTrue(name.height > host.height)
-        assertTrue(name.right < badge.left)
-        assertEquals(name.center.y, badge.center.y, 1f)
+        val title = bounds("Check sign-in on Android")
+        assertTrue(title.right <= badge.left)
+        assertTrue(badge.top < title.center.y && title.center.y < badge.bottom)
+        assertTrue(badge.bottom < name.top)
         assertTrue(name.bottom < host.top)
         assertEquals(host.center.y, status.center.y, 1f)
         assertTrue(host.right < status.left)
@@ -222,7 +224,7 @@ class AgentFooterTest {
     }
 
     @Test
-    fun doubleSystemFontScaleReservesFourScaledCaptionWidths() {
+    fun doubleSystemFontScaleMovesTheBadgeAboveTheTitle() {
         val item = chat.copy(workspace = workspace.copy(label = "Release notes"))
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
@@ -231,20 +233,19 @@ class AgentFooterTest {
                 }
             }
         }
-        assertTrue(bounds("Release notes").bottom < bounds("#841").top)
-        assertTrue(bounds("#841").bottom < bounds("studio").top)
+        assertTrue(bounds("#841").bottom < bounds("Check sign-in on Android").top)
+        assertTrue(bounds("Release notes").bottom < bounds("studio").top)
     }
 
     @Test
-    fun largeTextMovesTheBadgeBelowTheTitleWhenTooLittleRoomRemains() {
+    fun largeTextMovesTheBadgeAboveTheTitleWhenTooLittleRoomRemains() {
         val item = chat.copy(workspace = workspace.copy(label = "Release notes"))
         compose.setContent {
             SheprdTheme(textSize = AppTextSize.EXTRA_LARGE) {
                 ChatAgentRow(item, 1, 2, onClick = {}, modifier = Modifier.width(160.dp))
             }
         }
-        val badge = bounds("#841")
-        assertTrue(bounds("Release notes").bottom < badge.top)
-        assertTrue(badge.bottom < bounds("studio").top)
+        assertTrue(bounds("#841").bottom < bounds("Check sign-in on Android").top)
+        assertTrue(bounds("Release notes").bottom < bounds("studio").top)
     }
 }
