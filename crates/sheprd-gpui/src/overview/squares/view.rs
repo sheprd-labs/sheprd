@@ -403,12 +403,16 @@ impl SheprdWindow {
                         line.child(
                             div()
                                 .flex_none()
+                                .when(given.is_some(), yields)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(color(Phase::Needs, theme)))
                                 .child(fl!("squares-count-needs", count = *waiting)),
                         )
                     })
-                    .child(self.squares_name(pick, title, Phase::Needs, cx));
+                    .child(
+                        self.squares_name(pick, title, Phase::Needs, cx)
+                            .when(given.is_some(), yields),
+                    );
                 if let Some(given) = given {
                     let text = if given.held {
                         fl!("overview-answer-sending", answer = given.label.as_str())
@@ -425,7 +429,7 @@ impl SheprdWindow {
                             }))
                     });
                     return Some(
-                        line.child(div().flex_none().text_color(muted).child(text))
+                        line.child(yields(div()).text_color(muted).child(text))
                             .children(undo)
                             .into_any_element(),
                     );
@@ -665,6 +669,11 @@ impl SheprdWindow {
         }
         cx.notify();
     }
+}
+
+/// Lets a text give way, so Undo beside it stays in reach.
+fn yields<E: Styled>(text: E) -> E {
+    text.flex_shrink(1.).min_w_0().truncate()
 }
 
 /// How wide `text` draws in the style around the element being laid out.

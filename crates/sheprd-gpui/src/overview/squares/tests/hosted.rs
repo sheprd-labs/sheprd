@@ -24,7 +24,7 @@ impl Render for Shell {
                     .children(
                         self.question
                             .clone()
-                            .map(|question| div().w(px(700.)).h_full().child(question)),
+                            .map(|question| div().w(px(700.)).min_w_0().h_full().child(question)),
                     )
                     .child(div().flex_1().h_full().child(self.bar.clone())),
             )
@@ -145,6 +145,37 @@ fn the_question_leaves_the_bar_its_shelf(cx: &mut TestAppContext) {
     // What the plugin draws itself is told the same limit.
     let read = view.read_with(cx, |view, _| view.hosted_squares());
     assert!(read["room"].as_f64().unwrap() as f32 <= bar - 110.);
+}
+
+/// However long the agent's name and the answer are, Undo can be pressed.
+#[gpui::test]
+fn undo_stays_in_the_bar_beside_a_long_answer(cx: &mut TestAppContext) {
+    let (view, cx) = hosted(cx, true);
+    click(cx, "squares-answer-0");
+    view.update(cx, |view, cx| {
+        let Line::Needs {
+            title,
+            waiting,
+            given: Some(given),
+            ..
+        } = &mut view.overview.squares.line
+        else {
+            panic!("the answer is not on its way");
+        };
+        given.held = true;
+        *title = "an agent with a long name ".repeat(4);
+        *waiting = 3;
+        given.label = "Yes, and allow it from now on ".repeat(8);
+        cx.notify();
+    });
+    for width in [1600., 260.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        draw(cx);
+        let line = bounds(cx, "squares-line").unwrap();
+        let undo = bounds(cx, "squares-undo").unwrap();
+        assert!(line.size.width <= px(width));
+        assert!(undo.right() <= line.right(), "{undo:?} outside {line:?}");
+    }
 }
 
 /// Moonframe takes 10,000 values from a provider, and nothing past that.
