@@ -250,6 +250,10 @@ fn accept(listener: &TcpListener) -> TcpStream {
     }
 }
 
+fn request(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
+    request_with_key(listener, route, None)
+}
+
 fn request_with_key(listener: &TcpListener, route: &str, key: Option<&str>) -> (TcpStream, Value) {
     let socket = accept(listener);
     let mut reader = BufReader::new(socket);
@@ -521,7 +525,7 @@ fn configure_an_open_chat_deny_a_write_then_switch_to_plain_chat() {
     chat.select("model", &other.id);
     chat.select("tools", "off");
     chat.prompt("plain");
-    approve(&mut chat);
+    children::permission(&mut chat, true);
     chat.until(|t| answer(t) == "Denied.No tools");
     release.send(()).unwrap();
     chat.until(|t| t.status == Status::Idle);
@@ -732,19 +736,19 @@ fn approved_thread_search_uses_the_real_sheprd_mcp_server() {
     server.join().unwrap();
 }
 
-fn approve(chat: &mut Chat) {
-    chat.until(|t| !t.permissions.is_empty());
-    let p = &chat.transcript.permissions[0];
-    assert!(p.allow_option().is_none());
-    let permission = p.id;
-    let kind = chat::PermissionKind::Other;
-    let option = p
-        .options
-        .iter()
-        .find(|o| o.kind == kind)
-        .unwrap()
-        .id
-        .clone();
-    chat.send(chat::Command::Answer { permission, option });
-    chat.until(|t| t.permissions.iter().all(|p| p.id != permission));
-}
+#[path = "moltis/children.rs"]
+mod children;
+#[path = "moltis/continuity.rs"]
+mod continuity;
+#[path = "moltis/effects.rs"]
+mod effects;
+#[path = "moltis/jobs.rs"]
+mod jobs;
+#[path = "moltis/reboot.rs"]
+mod reboot;
+#[path = "moltis/restart.rs"]
+mod restart;
+#[path = "moltis/routing.rs"]
+mod routing;
+#[path = "moltis/workspace.rs"]
+mod workspace;
