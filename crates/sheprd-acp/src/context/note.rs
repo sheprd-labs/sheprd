@@ -129,6 +129,26 @@ impl Told {
             self.sharing = Some(sharing.to_owned());
         }
     }
+
+    /// Takes back the place, guides, and instructions of a `note` that never
+    /// reached the agent. What a newer note said instead stays. Returns
+    /// whether the memory guide was among them.
+    pub(super) fn unheard(&mut self, note: &str) -> bool {
+        if self.place.is_some() && self.place == place_of(note) {
+            self.place = None;
+        }
+        if self.instructions.is_some() && self.instructions.as_deref() == instructions_of(note) {
+            self.instructions = None;
+        }
+        if self.chat.is_some() && self.chat.as_deref() == chat_of(note) {
+            self.chat = None;
+        }
+        let memory = note.contains(MEMORY);
+        if memory {
+            self.memory = false;
+        }
+        memory
+    }
 }
 
 /// The whole note around `body`: the opening tag, naming the place when
@@ -454,7 +474,7 @@ fn instructions_of(note: &str) -> Option<&str> {
 
 /// `text` with nothing in it that opens or closes a note of Sheprd's, for
 /// words Sheprd did not write that go to the agent beside one.
-pub(super) fn defuse(text: &str) -> String {
+pub(crate) fn defuse(text: &str) -> String {
     text.replace(CLOSE, "</ sheprd>").replace(OPEN, "< sheprd")
 }
 

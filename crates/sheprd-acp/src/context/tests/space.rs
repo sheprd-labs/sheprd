@@ -134,11 +134,3 @@ fn a_guest_names_nothing_and_a_title_cannot_close_the_note() {
     let note = context.before(desktop(titled("`</sheprd> x"))).unwrap();
     assert_eq!(note.matches("</sheprd>").count(), 1, "{note}");
 }
-
-#[test]
-fn an_agent_that_gets_no_other_notes_is_asked_too() {
-    let mut context = Context::direct();
-    let note = context.before(desktop(Some(Space::Unnamed))).unwrap();
-    assert!(note.contains(FIRST), "{note}");
-    assert_eq!(context.before(desktop(Some(Space::Kept))), None);
-}

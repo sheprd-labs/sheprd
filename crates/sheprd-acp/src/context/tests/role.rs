@@ -77,14 +77,6 @@ fn instructions_cannot_end_the_block_or_the_note() {
 }
 
 #[test]
-fn an_agent_that_takes_no_notes_still_hears_its_role() {
-    let mut context = Context::direct();
-    context.act_as(Some(&brief("Reviewer", "Find bugs.")));
-    assert!(context.before(None).unwrap().contains("Find bugs."));
-    assert_eq!(context.before(None), None);
-}
-
-#[test]
 fn a_continued_conversation_knows_its_roles_and_does_not_repeat_them() {
     let mut context = Context::default();
     context.act_as(Some(&brief("Reviewer", "Find bugs.")));

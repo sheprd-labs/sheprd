@@ -83,11 +83,11 @@ fn open_antigravity(
 }
 
 #[test]
-fn switching_to_antigravity_mid_session_hands_it_the_conversation_without_sheprd_notes() {
+fn switching_to_antigravity_mid_session_hands_it_the_conversation_and_sheprd_notes() {
     let mut harness = harness_with(Config {
         antigravity_auth_method: Some("oauth-personal".to_owned()),
         choices: Some(vec![Agent::Antigravity, Agent::Claude, Agent::Codex]),
-        prompts: Prompts::with_instructions("Do not inject into Antigravity."),
+        prompts: Prompts::with_instructions("Be brief."),
         ..config()
     });
     harness.session.start();
@@ -131,7 +131,7 @@ fn switching_to_antigravity_mid_session_hands_it_the_conversation_without_sheprd
         }]
     );
 
-    // Next prompt carries the conversation handoff, without Sheprd's context note.
+    // Next prompt carries the conversation handoff after Sheprd's notes, which only Claude had heard.
     harness.command(
         1,
         Command::Prompt {
@@ -143,15 +143,15 @@ fn switching_to_antigravity_mid_session_hands_it_the_conversation_without_sheprd
     let sent = requests(&agy);
     assert_eq!(sent[0]["method"], "session/prompt");
     let blocks = sent[0]["params"]["prompt"].as_array().unwrap();
-    assert_eq!(blocks.len(), 2);
-    let handoff = blocks[0]["text"].as_str().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert!(blocks[0]["text"].as_str().unwrap().contains("Be brief."));
+    let handoff = blocks[1]["text"].as_str().unwrap();
     assert!(handoff.contains("with Claude"), "{handoff}");
     assert!(
         handoff.contains("| User: start with claude\n| Agent: Claude answered.\n"),
         "{handoff}"
     );
-    assert!(!handoff.contains("Do not inject into Antigravity."));
-    assert_eq!(blocks[1]["text"], "continue with agy");
+    assert_eq!(blocks[2]["text"], "continue with agy");
 
     say_as(&mut harness, 1, "agy-1", "Antigravity answered.");
     respond_as(
@@ -161,7 +161,7 @@ fn switching_to_antigravity_mid_session_hands_it_the_conversation_without_sheprd
         json!({"stopReason": "end_turn"}),
     );
 
-    // Subsequent prompts go directly to Antigravity without handoff or Sheprd notes.
+    // Later prompts repeat neither the handoff nor the instructions.
     harness.command(
         1,
         Command::Prompt {
@@ -171,10 +171,10 @@ fn switching_to_antigravity_mid_session_hands_it_the_conversation_without_sheprd
         },
     );
     let sent = requests(&agy);
-    assert_eq!(
-        sent[0]["params"]["prompt"],
-        json!([{"type": "text", "text": "second agy prompt"}])
-    );
+    let blocks = sent[0]["params"]["prompt"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert!(!blocks[0]["text"].as_str().unwrap().contains("Be brief."));
+    assert_eq!(blocks[1]["text"], "second agy prompt");
     respond_as(
         &mut harness,
         1,
@@ -209,10 +209,10 @@ fn switching_from_antigravity_mid_session_hands_conversation_and_restores_contex
         },
     );
     let first = harness.last_request("session/prompt");
-    assert_eq!(
-        first["params"]["prompt"],
-        json!([{"type": "text", "text": "hello agy"}])
-    );
+    let blocks = first["params"]["prompt"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks[0]["text"].as_str().unwrap().contains("Be concise."));
+    assert_eq!(blocks[1]["text"], "hello agy");
     say_as(&mut harness, 0, "agy-1", "Hi from Antigravity.");
     harness.respond(
         first["id"].as_i64().unwrap(),
@@ -292,13 +292,14 @@ fn switching_from_antigravity_mid_session_hands_conversation_and_restores_contex
     );
     let sent = requests(&agy);
     let blocks = sent[0]["params"]["prompt"].as_array().unwrap();
-    assert_eq!(blocks.len(), 2);
-    let handoff = blocks[0]["text"].as_str().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert!(blocks[0]["text"].as_str().unwrap().contains("Be concise."));
+    let handoff = blocks[1]["text"].as_str().unwrap();
     assert!(handoff.contains("taking over a conversation"), "{handoff}");
     assert!(handoff.contains("User: hello agy"), "{handoff}");
     assert!(handoff.contains("User: take over"), "{handoff}");
     assert!(handoff.contains("Agent: Claude took over."), "{handoff}");
-    assert_eq!(blocks[1]["text"], "back to agy");
+    assert_eq!(blocks[2]["text"], "back to agy");
 }
 
 #[test]

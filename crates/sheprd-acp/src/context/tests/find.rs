@@ -21,8 +21,8 @@ fn a_finder_hears_once_how_to_look_and_what_the_search_knew() {
 }
 
 #[test]
-fn an_agent_that_takes_no_notes_still_hears_how_to_look() {
-    let mut context = Context::direct();
+fn a_finder_hears_once_how_to_look() {
+    let mut context = Context::default();
     context.find(None, PLACES, false);
     let note = context.before(None).unwrap();
     assert!(note.contains("sheprd://workspace/w1?on=local"), "{note}");

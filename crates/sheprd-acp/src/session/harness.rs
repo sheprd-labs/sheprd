@@ -416,7 +416,6 @@ impl<R: FnMut(Update)> Session<R> {
         if !restart {
             self.config.agent = agent.display_name().to_owned();
             self.context.switched(&self.config.agent);
-            self.context.set_direct(agent == Agent::Antigravity);
             self.config.harness = Some(agent);
             self.config.login_hint = Some(agent.login_hint().to_owned());
         }

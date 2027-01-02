@@ -77,13 +77,13 @@ fn a_prompt_without_an_origin_sends_only_its_words() {
 }
 
 #[test]
-fn antigravity_gets_the_persons_prompt_without_sheprd_annotations() {
+fn antigravity_gets_the_same_notes_as_every_agent() {
     let mut harness = harness_with(Config {
         antigravity_auth_method: Some("oauth-personal".to_owned()),
         agent: "Antigravity".to_owned(),
         harness: Some(Agent::Antigravity),
         listens: true,
-        prompts: Prompts::with_instructions("Do not inject this into Antigravity."),
+        prompts: Prompts::with_instructions("Keep it small."),
         sheprd: Some(PathBuf::from("/bin/sheprd")),
         ..config()
     });
@@ -105,23 +105,27 @@ fn antigravity_gets_the_persons_prompt_without_sheprd_annotations() {
 
     harness.command(0, from(Some(PHONE), "make the change"));
     let (id, sent) = sent_prompt(&harness);
-    assert_eq!(sent, ["make the change"]);
-    assert!(!sent.iter().any(|text| text.contains("Do not inject")));
+    assert_eq!(sent.len(), 2);
+    for part in [
+        "Keep it small.",
+        "<chat>\nYou are Antigravity running in a Sheprd chat",
+        "--agent antigravity --yes --json",
+        "<memory>",
+        "/bin/sheprd memory search",
+        "/bin/sheprd lock claim",
+        "phone",
+    ] {
+        assert!(sent[0].contains(part), "{part}: {sent:?}");
+    }
+    assert_eq!(sent[1], "make the change");
     finish(&mut harness, id);
 
-    // When the client displays `::next` buttons, Antigravity receives the
-    // suggestion prompt without other Sheprd annotations.
-    let mut suggesting = DESKTOP;
-    suggesting.suggests = true;
-    harness.command(0, from(Some(suggesting), "finish it"));
+    // The guides are said once; each prompt still says where it came from.
+    harness.command(0, from(Some(DESKTOP), "finish it"));
     let (id, sent) = sent_prompt(&harness);
-    assert_eq!(sent.len(), 2);
-    assert!(
-        sent[0].contains("`::next Commit and open a PR`"),
-        "{sent:?}"
-    );
-    assert!(!sent[0].contains("Do not inject"), "{sent:?}");
-    assert!(!sent[0].contains("desktop app"), "{sent:?}");
+    assert!(sent[0].contains("desktop app"), "{sent:?}");
+    assert!(!sent[0].contains("<chat>"), "{sent:?}");
+    assert!(!sent[0].contains("<memory>"), "{sent:?}");
     assert_eq!(sent[1], "finish it");
     finish(&mut harness, id);
 }

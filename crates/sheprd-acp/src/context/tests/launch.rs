@@ -55,6 +55,39 @@ fn the_agent_is_told_again_when_its_settings_or_agent_change() {
 }
 
 #[test]
+fn a_note_that_never_arrived_is_said_again() {
+    let mut context = Context::new(
+        Prompts::with_instructions("Be brief."),
+        Facts::default(),
+        Told::default(),
+    )
+    .with_launch(Some(Path::new("/bin/sheprd")))
+    .with_memory(Some(Path::new("/bin/sheprd")), None);
+    let lost = context.before(Some(DESKTOP)).unwrap();
+    context.unsent(Some(&lost));
+    let again = context.before(Some(DESKTOP)).unwrap();
+    for part in ["Be brief.", "<chat>", "<memory>", "desktop app"] {
+        assert!(lost.contains(part), "{part}: {lost}");
+        assert!(again.contains(part), "{part}: {again}");
+    }
+    let next = context.before(Some(DESKTOP)).unwrap();
+    assert!(!next.contains("<chat>"), "{next}");
+    assert!(!next.contains("<memory>"), "{next}");
+}
+
+#[test]
+fn dropping_an_older_prompt_keeps_the_newer_launch_guide() {
+    let mut context = context();
+    context.running(running("Opus"));
+    let older = context.before(None).unwrap();
+    context.running(running("Sonnet"));
+    assert!(context.before(None).unwrap().contains("model Sonnet"));
+
+    context.unsent(Some(&older));
+    assert_eq!(context.before(None), None);
+}
+
+#[test]
 fn a_continued_chat_remembers_what_it_was_told() {
     let mut first = context();
     first.running(running("Opus"));

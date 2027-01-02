@@ -555,24 +555,18 @@ pub(crate) fn run_owned(
         AgentChoice::Command { .. } => None,
     };
     // A file of the user's that cannot be used says so in the chat, which
-    // then uses the built-in text. A fixed Antigravity chat never annotates
-    // prompts, so it skips loading prompt files; a `--choose` chat still loads
-    // them in case the person switches to another agent.
-    let prompts = if !options.choose && harness == Some(crate::agents::Agent::Antigravity) {
-        crate::context::Prompts::default()
-    } else {
-        match crate::context::Prompts::dir() {
-            Some(dir) => {
-                let (prompts, problems) = crate::context::Prompts::load(&dir);
-                notices.extend(
-                    problems
-                        .into_iter()
-                        .map(|problem| (NoticeLevel::Warning, problem.to_string())),
-                );
-                prompts
-            }
-            None => crate::context::Prompts::default(),
+    // then uses the built-in text.
+    let prompts = match crate::context::Prompts::dir() {
+        Some(dir) => {
+            let (prompts, problems) = crate::context::Prompts::load(&dir);
+            notices.extend(
+                problems
+                    .into_iter()
+                    .map(|problem| (NoticeLevel::Warning, problem.to_string())),
+            );
+            prompts
         }
+        None => crate::context::Prompts::default(),
     };
     // The brief is read, and its file removed, before anything can fail to
     // start; one that cannot be read says so in the chat.
