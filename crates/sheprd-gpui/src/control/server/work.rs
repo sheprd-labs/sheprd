@@ -1,6 +1,6 @@
 //! `notes`, `progress`, `worktree`, `space list`, `space close`, `space closed`,
 //! `space rename`, `checkpoint restore`,
-//! `scripts`, `teleport`, and `fan-out`.
+//! `scripts`, `teleport`, `fan-out`, and `tab split`.
 //!
 //! Every command acts on the caller's checkout: the workspace of the caller's
 //! pane on the caller's daemon, else the workspace the window focuses. A
@@ -20,6 +20,7 @@ mod protect;
 mod remote;
 mod rename;
 pub(super) mod spaces;
+mod split;
 #[cfg(test)]
 mod tests;
 mod worktrees;
@@ -75,6 +76,10 @@ pub(super) fn serve(
             host,
         });
         worktrees::create_now(caller, dialog, incoming, watches, wait, cx);
+        return;
+    }
+    if let WorkOp::SplitPane { right } = op {
+        split::serve(&caller, right, incoming, cx);
         return;
     }
     if let WorkOp::CloseFinishedTabs { ids, dry_run } = op {
@@ -134,6 +139,7 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
         | WorkOp::ClosedForget(_)
         | WorkOp::SpaceCreate { .. }
         | WorkOp::SpaceClose { .. }
+        | WorkOp::SplitPane { .. }
         | WorkOp::TeleportAuto(_)
         | WorkOp::KeptCreate { yes: true, .. } => unreachable!(),
         WorkOp::ProjectGroups {} => in_window(&caller, cx, |view, _, cx| {

@@ -478,3 +478,22 @@ fn a_created_worktree_and_closed_tabs_are_named_to_the_callers_chat() {
         Sent::AgentClosed { closed }
     );
 }
+
+/// An SSH host's agent opens a shell beside itself as a local one does.
+#[test]
+fn remote_tab_splits_decode_as_the_apps_own() {
+    use crate::control::protocol::work::{WorkOp, remote};
+    for (args, right) in [
+        (&["tab", "split"][..], false),
+        (&["tab", "split", "down"], false),
+        (&["tab", "split", "right"], true),
+    ] {
+        let decoded = remote::Request::decode(&request(args).unwrap()).unwrap();
+        assert_eq!(decoded.operation, WorkOp::SplitPane { right });
+    }
+    for args in [&["tab", "split", "up"][..], &["tab", "split", "down", "x"]] {
+        assert!(request(args).is_err(), "{args:?}");
+    }
+    let (status, text) = output(r#"{"status":"work","reply":{"kind":"pane_split","pane":"t7"}}"#);
+    assert_eq!((status, text.trim()), (0, "t7"));
+}

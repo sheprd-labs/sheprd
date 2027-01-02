@@ -9,9 +9,9 @@ impl Choice {
             (Self::Shortcut(id), Completion::Shortcut(shortcut)) => id == &shortcut.id,
             (Self::Command(name), Completion::Command(command)) => name == &command.name,
             (Self::Model(id), Completion::Model(option)) => id == option,
-            (Self::Resume, Completion::Resume) | (Self::Suggestions, Completion::Suggestions) => {
-                true
-            }
+            (Self::Resume, Completion::Resume)
+            | (Self::Suggestions, Completion::Suggestions)
+            | (Self::Terminal, Completion::Terminal) => true,
             _ => false,
         }
     }

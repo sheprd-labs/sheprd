@@ -576,6 +576,30 @@ impl SheprdWindow {
         self.focus_core_terminal(tab, window, cx);
     }
 
+    /// [`Self::place_split`] for a split an agent asked for: the tab's pane
+    /// in use, the keyboard, and the tab in front stay as they are.
+    pub(super) fn place_split_behind(
+        &mut self,
+        tab: TabId,
+        at: &TerminalId,
+        axis: Axis,
+        (host, new): (Host, TerminalId),
+        cx: &mut Context<Self>,
+    ) -> Result<(), super::panes::Error> {
+        let placed = match self.core_terminals.tabs.get_mut(&tab) {
+            Some(shown) if shown.host == host => shown
+                .panes
+                .split(at, axis, new.clone())
+                .map(|()| shown.unsaved = true),
+            _ => Err(super::panes::Error::Missing(at.clone())),
+        };
+        match &placed {
+            Ok(()) => self.sync_core_views(cx),
+            Err(_) => self.end_core_terminal(&host, new),
+        }
+        placed
+    }
+
     /// Takes `terminal` out of `tab`'s panes. The pane beside it, or else
     /// the first, is the tab's pane in use after, and takes the keyboard when
     /// the closed one had it.

@@ -75,7 +75,7 @@ sheprd COMMAND --help      # one command
 ## Options and output
 
 For app-kept work and tab commands from remote Herdr 2 terminals, the managed
-shim supports scoped `tab [list]` and `tab close-finished [ID...] [--dry-run]`,
+shim supports scoped `tab [list]`, `tab split [down|right]` and `tab close-finished [ID...] [--dry-run]`,
 notes, mute/status, worktree dialogs/listing, `worktree create --yes`, setup/run scripts, checkpoint
 restore, Teleport, `chat new`, and fan-out with scoped replies and the same confirmation
 policy. A full `sheprd` installed on that host sends the same commands the same
@@ -206,6 +206,7 @@ opened a network socket.
 | --- | --- |
 | `tab [list] [--workspace]` | Pages, code, reviews, Devices, and Herdr 2 terminal tabs with IDs. `--workspace` restricts the listing to the caller's workspace and host, includes the terminal backend in each JSON pane, per-pane agent/lifecycle status and `close_finished` eligibility, and with `--json` returns `{"tabs": [...], "omitted": N}` |
 | `tab close-finished [ID...] [--dry-run]` | Revalidate live core state and close only Herdr 2 terminal tabs in the caller's workspace and host whose panes are all definitively finished (`done` while running). Protects the caller's tab, preserves focus, rejects cross-workspace/cross-host IDs, and returns closed and skipped tabs with reasons (`--dry-run` previews without closing) |
+| `tab split [down\|right]` | Open a shell below the caller's own Herdr 2 pane, or to its right, in its tab and folder, and print the new pane's ID (`{"pane": "t7"}` with `--json`) for `hc send` and `hc read`. The caller's pane is split whatever has focus, and focus stays where it is. In Herdr 1 use `herdr pane split` |
 | `tab focus\|close ID` | |
 | `browser open\|reload\|feedback` | Files and web addresses open in a background tab. Use `--focus` to select it or `--beside` for a visible split. From a Herdr 2 terminal that a Sheprd on another computer shows, a page opens in the window the person used last, there or here, and `reload` reaches both (see [remote core browser](remote-core-browser.md#where-the-person-is)). See [browser tabs](../crates/sheprd-gpui/README.md#browser-tabs) |
 | `browser list` | Page tabs only. A tab with `phone_controlled: true` is busy until handover. See [live tabs](mobile-browser.md). |

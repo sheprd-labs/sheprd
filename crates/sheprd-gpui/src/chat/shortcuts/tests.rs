@@ -42,6 +42,7 @@ fn completions<'a>(
             inline: true,
             resume,
             suggestions: true,
+            terminal: true,
             live: true,
         },
     )
@@ -61,6 +62,7 @@ fn a_slash_groups_agent_commands_before_shortcuts() {
             Completion::Command(&transcript.commands[0]),
             Completion::Command(&transcript.commands[1]),
             Completion::Suggestions,
+            Completion::Terminal,
             Completion::Shortcut(&shortcuts[0]),
             Completion::Shortcut(&shortcuts[1]),
         ]
@@ -154,6 +156,7 @@ fn skills_are_distinct_deduplicated_and_searchable_by_name_hint_or_description()
                 inline: false,
                 resume: true,
                 suggestions: true,
+                terminal: true,
                 live: true,
             },
         );
@@ -170,6 +173,7 @@ fn skills_are_distinct_deduplicated_and_searchable_by_name_hint_or_description()
                 inline: false,
                 resume: true,
                 suggestions: true,
+                terminal: true,
                 live: false
             }
         )
@@ -215,7 +219,11 @@ fn the_reserved_issue_prompt_is_never_offered() {
     let transcript = transcript(&[]);
     assert_eq!(
         completions(&shortcuts, &transcript, "/", false),
-        [Completion::Suggestions, Completion::Shortcut(&shortcuts[1])]
+        [
+            Completion::Suggestions,
+            Completion::Terminal,
+            Completion::Shortcut(&shortcuts[1])
+        ]
     );
     assert!(completions(&shortcuts, &transcript, "/issue", false).is_empty());
     let ids: Vec<_> = found(&shortcuts, "").map(|own| own.id.as_str()).collect();
@@ -256,4 +264,23 @@ fn applied_sends_a_shortcut_only_when_nothing_else_is_drafted() {
         applied("Look at main.rs.", true, "Please continue"),
         ("Look at main.rs. Please continue".into(), false)
     );
+}
+
+#[test]
+fn terminal_opens_locally_even_with_a_matching_command() {
+    let transcript = transcript(&["terminal", "terminal-setup"]);
+    assert_eq!(
+        completions(&[], &transcript, "/terminal", false),
+        [Completion::Terminal]
+    );
+    assert_eq!(
+        completions(&[], &transcript, "/ter", false),
+        [
+            Completion::Command(&transcript.commands[1]),
+            Completion::Terminal
+        ]
+    );
+    assert!(terminal::asked(" /terminal "));
+    assert!(!terminal::asked("/terminal-setup"));
+    assert!(!terminal::offered("/terminal-setup"));
 }

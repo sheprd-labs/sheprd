@@ -174,7 +174,14 @@ impl SheprdWindow {
                 }
             }
             Purpose::Split { tab, at, axis } => {
-                self.place_split(tab, &at, axis, (host, info.id), window, cx)
+                let Some(tx) = notify else {
+                    self.place_split(tab, &at, axis, (host, info.id), window, cx);
+                    cx.notify();
+                    return;
+                };
+                let pane = crate::chat::core_pane::key_on(&host, &info.id);
+                let placed = self.place_split_behind(tab, &at, axis, (host, info.id), cx);
+                let _ = tx.send(placed.map(|()| pane).map_err(|error| error.to_string()));
             }
         }
         cx.notify();

@@ -19,6 +19,8 @@ mod muting;
 mod remote;
 mod renaming;
 mod reporting;
+#[cfg(unix)]
+mod split;
 
 /// A caller in workspace `workspace` of the fixture window's daemon.
 fn caller(workspace: Option<&str>) -> Caller {

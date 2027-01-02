@@ -335,7 +335,7 @@ fn a_remote_caller_starts_a_chat_on_its_own_host(cx: &mut gpui::TestAppContext) 
             ]
             .map(|request| {
                 match view.serve_remote_work_deferred(caller, request, None, window, cx) {
-                    RemoteServed::Chat(answer) => answer,
+                    RemoteServed::Starting(answer) => answer,
                     other => panic!("a chat being started, got {other:?}"),
                 }
             })

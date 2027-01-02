@@ -32,6 +32,7 @@ chat-shortcuts-palette-hint-navigate = ↑↓ 이동
 chat-shortcuts-palette-results = 결과 { $count }개
 chat-shortcuts-palette-skills = 스킬
 chat-shortcuts-palette-model = 모델 변경
+chat-shortcuts-palette-terminal = 이 채팅 아래에 터미널 열기
 chat-shortcuts-palette-wait = 이번 턴이 끝날 때까지 대기열에서 대기
 chat-shortcuts-palette-standalone = 먼저 초안과 첨부 파일을 보내거나 지우세요
 chat-shortcuts-approve = “{ $shortcut }” 단축 문구를 실행할까요?

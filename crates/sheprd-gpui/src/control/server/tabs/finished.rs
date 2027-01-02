@@ -537,7 +537,7 @@ pub(crate) fn close_finished_in_space(
 
 /// Resolves a local control socket caller's authoritative `(scope, workspace,
 /// caller_tab, caller_terminal)` inside `view`.
-pub(super) fn resolve_local_space(
+pub(in crate::control::server) fn resolve_local_space(
     view: &SheprdWindow,
     caller: &Caller,
     cx: &App,

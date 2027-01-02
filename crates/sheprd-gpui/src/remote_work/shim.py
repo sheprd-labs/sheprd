@@ -23,6 +23,8 @@ CREATE_WAIT = 120
 # The app answers a move it must decide about within 40 seconds.
 DECIDE_WAIT = 45
 CHAT_CREATE_WAIT = 600
+# A shell beside the caller, and the way back.
+SPLIT_WAIT = 50
 # A new space, then a brief copied to this host, then the way back.
 CHAT_WAIT = 150
 # Standard input is this program; the shim moves the caller's here.
@@ -334,10 +336,15 @@ def parse(arguments):
                         raise ValueError(f"At most {MAX_TAB_IDS} tab IDs may be given at once")
             operation = {"op": "close_finished_tabs", "ids": ids or None, "dry_run": dry_run}
             args = []
+        elif verb == "split":
+            side = args.pop(0) if args else "down"
+            if side not in ("down", "right"):
+                raise ValueError("Use tab split [down|right]")
+            operation = {"op": "split_pane", "right": side == "right"}
         elif verb in ("focus", "close"):
-            raise Unsupported("Arbitrary tab focus/close is not available through the remote shim; use tab list or tab close-finished")
+            raise Unsupported("Arbitrary tab focus/close is not available through the remote shim; use tab list, tab split, or tab close-finished")
         else:
-            raise ValueError("Use tab [list] or tab close-finished [ID...] [--dry-run]")
+            raise ValueError("Use tab [list], tab split [down|right], or tab close-finished [ID...] [--dry-run]")
     else:
         raise ValueError("Remote work supports tab, notes, progress, worktree, scripts setup/run, checkpoint restore, teleport, fan-out, and signing create/open")
     if args:
@@ -537,6 +544,9 @@ def output(response, as_json):
         elif kind == "space_renamed":
             result = reply["space"]
             text = result["workspace"] + "\t" + result["label"]
+        elif kind == "pane_split":
+            result = {"pane": reply["pane"]}
+            text = reply["pane"]
         elif kind in ("notes", "worktrees"):
             result = {key: value for key, value in reply.items() if key != "kind"}
             text = json.dumps(result, ensure_ascii=False)
@@ -613,6 +623,8 @@ def wait_seconds(operation):
         return DECIDE_WAIT
     if operation["op"] == "chat":
         return CHAT_WAIT
+    if operation["op"] == "split_pane":
+        return SPLIT_WAIT
     if not operation.get("yes"):
         return WAIT
     return CHAT_CREATE_WAIT if operation.get("agent") else CREATE_WAIT
@@ -623,6 +635,7 @@ def run(arguments):
         print("""Remote Herdr 2 work and tab commands [--json] [--window ID]:
   tab [list]                                   (scoped to this workspace and host)
   tab close-finished [ID...] [--dry-run]       (closes only definitively finished tabs)
+  tab split [down|right]                       (a shell beside this terminal; prints its ID)
   worktree [status|mute|unmute|protection|protect|unprotect|list|open|delete]
   worktree create [BRANCH] [--base REF] [--cwd DIR] [--backend NAME] [--agent NAME [--prompt TEXT]] [--yes]
                                                (--yes creates without the dialog;

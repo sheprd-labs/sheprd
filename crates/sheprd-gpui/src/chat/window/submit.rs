@@ -1,7 +1,11 @@
 //! Submitting a prompt, a personal shell command, or a sign-in answer.
 
 use crate::chat::{
-    chats, drafts::command_line, next_steps, resume, shortcuts::approve, view::sign_in,
+    chats,
+    drafts::command_line,
+    next_steps, resume,
+    shortcuts::{approve, terminal},
+    view::sign_in,
 };
 use crate::window::update_here::UpdateHere as _;
 use crate::{
@@ -128,6 +132,10 @@ impl SheprdWindow {
             }
             if draft.trim().strip_prefix('/') == Some(next_steps::COMMAND) {
                 self.open_chat_suggestions(pane_id, window, cx);
+                return;
+            }
+            if terminal::asked(draft) {
+                self.open_chat_terminal(pane_id, window, cx);
                 return;
             }
             if let Some(line) = command_line(draft) {

@@ -72,7 +72,7 @@ fn ask(view: &Entity<SheprdWindow>, named: Option<&str>, cx: &mut VisualTestCont
                 workspace: &workspace,
             };
             match view.serve_remote_work_deferred(asking, request, None, window, cx) {
-                RemoteServed::Chat(answer) => answer,
+                RemoteServed::Starting(answer) => answer,
                 other => panic!("a chat being started, got {other:?}"),
             }
         })

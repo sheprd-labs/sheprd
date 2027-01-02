@@ -17,6 +17,10 @@ pub enum TabCommand {
         ids: Option<Vec<u64>>,
         dry_run: bool,
     },
+    /// A shell below the caller's pane, or to its `right`.
+    Split {
+        right: bool,
+    },
 }
 
 /// `FILE[:LINE]`. A trailing `:N` is a line, as compilers and `grep -n`
@@ -219,6 +223,13 @@ pub(super) fn tab(args: &mut Args) -> Result<TabCommand, CliError> {
         Some("list") => TabCommand::List { workspace },
         Some("focus") => TabCommand::Focus { id: id(args)? },
         Some("close") => TabCommand::Close { id: id(args)? },
+        Some("split") => TabCommand::Split {
+            right: match args.optional_text()?.as_deref() {
+                None | Some("down") => false,
+                Some("right") => true,
+                Some(_) => return Err(CliError::InvalidValue("down|right")),
+            },
+        },
         Some("close-finished") => {
             let dry_run = args.flag("--dry-run");
             let mut ids = Vec::new();

@@ -2,7 +2,7 @@
 use super::{
     Source,
     auto_teleport::{self, Asked, Asking},
-    find, flows, mute, notes, progress, protect, rename, worktrees,
+    find, flows, mute, notes, progress, protect, rename, split, worktrees,
 };
 use crate::{
     SheprdWindow,
@@ -33,8 +33,9 @@ pub(crate) enum Served {
     Creating(worktrees::Creating),
     /// An automatic move the app has yet to decide.
     Asking(Asking),
-    /// A chat being started, answered as one asked for on this computer is.
-    Chat(Answer),
+    /// A chat or split being started, answered as one asked for on this
+    /// computer is.
+    Starting(Answer),
 }
 
 impl From<Response> for Served {
@@ -70,7 +71,7 @@ impl SheprdWindow {
             Served::Now(response) => response,
             Served::Creating(_) => Response::done("Creating the worktree"),
             Served::Asking(_) => Response::done("Deciding"),
-            Served::Chat(_) => Response::done("Starting the chat"),
+            Served::Starting(_) => Response::done("Starting"),
         }
     }
 
@@ -161,6 +162,12 @@ impl SheprdWindow {
                 )
                 .into();
             }
+            WorkOp::SplitPane { right } => {
+                return match split::relayed(self, tab, terminal, right, cx) {
+                    Ok(answer) => Served::Starting(answer),
+                    Err(refused) => refused.into(),
+                };
+            }
             _ => {}
         }
         let pane = self.core_chat_key(tab, terminal);
@@ -238,7 +245,7 @@ impl SheprdWindow {
                     scope,
                 };
                 return match chat::remote::start(caller, *chat, cx) {
-                    Ok(answer) => Served::Chat(answer),
+                    Ok(answer) => Served::Starting(answer),
                     Err(refused) => refused.into(),
                 };
             }
@@ -333,7 +340,9 @@ impl SheprdWindow {
                 ErrorCode::Unsupported,
                 "Listing and closing spaces works from this computer; run `sheprd space list` or `sheprd space close` there",
             ),
-            WorkOp::Tabs {} | WorkOp::CloseFinishedTabs { .. } => unreachable!(),
+            WorkOp::Tabs {} | WorkOp::CloseFinishedTabs { .. } | WorkOp::SplitPane { .. } => {
+                unreachable!()
+            }
         };
         response.into()
     }

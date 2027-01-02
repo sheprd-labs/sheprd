@@ -83,7 +83,7 @@ enum Step {
     /// An automatic move the app has yet to decide.
     Asking(RemoteAsking),
     /// A chat being started.
-    Chat(sheprd_control_protocol::socket::Answer),
+    Starting(sheprd_control_protocol::socket::Answer),
     Reply(std::sync::mpsc::Receiver<sheprd_core_client::Result<()>>),
     Waiting,
 }
@@ -194,10 +194,10 @@ impl SheprdWindow {
                                 pending.timeout = wait;
                                 pending.step = Step::Asking(asking);
                             }
-                            RemoteServed::Chat(answer) => {
+                            RemoteServed::Starting(answer) => {
                                 // The calling chat may have to load first.
                                 pending.timeout = TIMEOUT + wait;
-                                pending.step = Step::Chat(answer);
+                                pending.step = Step::Starting(answer);
                             }
                             RemoteServed::Creating(creating) => {
                                 pending.timeout = wait;
@@ -234,7 +234,7 @@ impl SheprdWindow {
                         pending.step = Step::Asking(asking);
                     }
                 }
-                Step::Chat(answer) => {
+                Step::Starting(answer) => {
                     if let Some(response) = answer.poll() {
                         let Some(reply) = self.send_remote_reply(&pending, encode(&response))
                         else {
@@ -242,7 +242,7 @@ impl SheprdWindow {
                         };
                         pending.step = Step::Reply(reply);
                     } else {
-                        pending.step = Step::Chat(answer);
+                        pending.step = Step::Starting(answer);
                     }
                 }
                 Step::Reply(receiver) => match receiver.try_recv() {
