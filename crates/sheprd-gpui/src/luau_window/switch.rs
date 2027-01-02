@@ -21,15 +21,19 @@ pub(super) use crate::updater::{LAYOUT_RECOVERY, NO_USER};
 const CHECK_WAIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
 
-/// Where Moonframe finds this window's place (`moonframe::placement`).
-fn window_file(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// Where Moonframe finds this window's place (`moonframe::placement`), or
+/// `None` on a launch with [`NO_USER`], which neither reads nor keeps one.
+fn window_file(args: &[OsString], var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if args.iter().any(|arg| arg == NO_USER) {
+        return None;
+    }
     Some(Folder::State.find(var)?.join("window.json"))
 }
 
 /// Opens the first Luau window where the one before Moonframe was. The tabs, the
 /// sidebar's width and what is folded in it are already the same files.
-pub(super) fn carry_window(startup: &Startup) {
-    let Some(file) = window_file(|name| std::env::var_os(name)) else {
+pub(super) fn carry_window(startup: &Startup, args: &[OsString]) {
+    let Some(file) = window_file(args, |name| std::env::var_os(name)) else {
         return;
     };
     match startup.carry_window(&file) {

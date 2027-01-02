@@ -7,10 +7,15 @@ use std::fs;
 fn the_windows_place_is_in_moonframes_state_folder() {
     let home = |name: &str| (name == "HOME").then(|| "/home/me".into());
     assert_eq!(
-        window_file(home),
+        window_file(&[], home),
         Some("/home/me/.local/state/sheprd/window.json".into())
     );
-    assert_eq!(window_file(|_| None), None);
+    assert_eq!(window_file(&[], |_| None), None);
+    // Nor does a second window that outlives the first replace the place there.
+    for args in [&[NO_USER][..], &[NO_USER, LAYOUT_RECOVERY]] {
+        let args: Vec<OsString> = args.iter().map(Into::into).collect();
+        assert_eq!(window_file(&args, home), None);
+    }
 }
 
 #[test]

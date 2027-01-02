@@ -244,7 +244,7 @@ pub(crate) fn run(args: &[std::ffi::OsString], target: ConnectTarget) -> ExitCod
     };
     // Before Moonframe reads where its window was.
     if let Some(startup) = &startup {
-        switch::carry_window(startup);
+        switch::carry_window(startup, args);
     }
     let lines = Lines::default();
     let details = details::Details::default();
