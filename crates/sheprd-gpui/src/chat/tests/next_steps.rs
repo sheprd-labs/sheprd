@@ -105,81 +105,7 @@ fn handed_over(id: u64, kept: usize) -> Entry {
     }
 }
 
-#[test]
-fn lumen_recognizes_handoffs_from_before_the_rename() {
-    let mut entry = handed_over(1, 2);
-    let EntryKind::Handoff(handoff) = &mut entry.kind else {
-        panic!("expected a handoff")
-    };
-    handoff.to = sheprd_chat_protocol::Agent::Moltis;
-    let mut chat = idle(vec![entry]);
-    for name in ["Moltis", "Lumen"] {
-        chat.agent = name.into();
-        assert!(crate::chat::models::is_moltis(&chat));
-        assert!(offer(&chat, None).is_some_and(|offer| offer.continues));
-    }
-}
-
-#[test]
-fn an_agent_that_took_over_offers_to_continue_until_prompted() {
-    let reply = agent(1, "Working on it.\n::next Commit");
-    let switched = Entry {
-        id: EntryId(3),
-        kind: EntryKind::Notice {
-            answers: Vec::new(),
-            details: None,
-            level: sheprd_chat_protocol::NoticeLevel::Info,
-            text: "Switched to Claude.".into(),
-        },
-    };
-    let entries = vec![reply.clone(), handed_over(2, 2), switched];
-    let offered = offer(&idle(entries.clone()), None).expect("offered");
-    assert_eq!(offered.entry, EntryId(2));
-    assert_eq!(offered.steps, ["Continue where you left off"]);
-    assert!(offered.continues);
-    // Dismissed, it offers nothing, not even the earlier reply's.
-    assert_eq!(offer(&idle(entries.clone()), Some(EntryId(2))), None);
-    // Prompted since, the conversation went with that prompt.
-    let mut prompted = entries;
-    prompted.push(Entry {
-        id: EntryId(4),
-        kind: EntryKind::User {
-            text: "proceed".into(),
-            files: 0,
-            note: None,
-            guest: None,
-        },
-    });
-    assert_eq!(offer(&idle(prompted), None), None);
-    // With nothing handed over, there is nothing to continue.
-    assert_eq!(
-        offer(&idle(vec![reply.clone(), handed_over(2, 0)]), None),
-        None
-    );
-    // Switched back to Codex before prompting Claude: Claude's handoff is
-    // not Codex's to continue.
-    let mut back = idle(vec![reply, handed_over(2, 2)]);
-    back.agent = "Codex".into();
-    assert_eq!(offer(&back, None), None);
-}
-
-#[test]
-fn a_prompt_answered_once_leaves_the_answers_own_suggestions() {
-    use sheprd_chat_protocol::OnceMark;
-    let mut back = handed_over(3, 2);
-    if let EntryKind::Handoff(handoff) = &mut back.kind {
-        handoff.once = Some(OnceMark::Ended { model: None });
-    }
-    let offered = offer(
-        &idle(vec![agent(1, "Done.\n::next Commit"), back.clone()]),
-        None,
-    )
-    .expect("offered");
-    assert_eq!((offered.entry, offered.continues), (EntryId(1), false));
-    assert_eq!(offered.steps, ["Commit"]);
-    // An answer that suggests nothing leaves nothing to continue.
-    assert_eq!(offer(&idle(vec![agent(1, "Done."), back]), None), None);
-}
+mod handoff;
 
 fn turn(id: u64, end: sheprd_chat_protocol::TurnEnd) -> Entry {
     Entry {
@@ -295,7 +221,7 @@ fn a_suggestion_with_a_command_runs_it_where_the_chat_can() {
 
 mod window {
     use crate::chat::tests::{
-        next_steps::{TextShortcut, handed_over, ship},
+        next_steps::{TextShortcut, handed_over, idle, ship},
         overlay::{attach_with, open, poll},
         *,
     };
@@ -437,6 +363,87 @@ mod window {
 
         // An older host without `facts` must not infer conflicts from `Tone::Attention`.
         assert!(apply(None, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn reactions_send_agreement_once_and_show_the_agents_badge(cx: &mut TestAppContext) {
+        use sheprd_chat_protocol::{
+            Agent, SessionInfo, TurnEnd, TurnSummary,
+            thread::{Thread, ThreadId},
+        };
+
+        let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+        let program = Program::new();
+        let entries = vec![
+            Entry {
+                id: EntryId(1),
+                kind: EntryKind::User {
+                    text: "What's next?".into(),
+                    files: 0,
+                    note: None,
+                    guest: None,
+                },
+            },
+            agent(2, "::react 👀\nChecking."),
+            agent(3, "Should I fix it?"),
+            Entry {
+                id: EntryId(4),
+                kind: EntryKind::Turn(TurnSummary {
+                    duration_ms: 10,
+                    ended_ms: None,
+                    end: TurnEnd::Done,
+                    model: None,
+                    patch: None,
+                    tokens: None,
+                }),
+            },
+        ];
+        let mut transcript = idle(entries);
+        transcript.thread = Some(Thread::new(ThreadId::random(), Agent::Claude));
+        transcript.session = Some(SessionInfo {
+            restored_entries: Default::default(),
+            can_steer: false,
+            continued: None,
+            cwd: None,
+            id: "source".into(),
+            title: None,
+        });
+        let mut stream = attach_with(
+            &view,
+            &program,
+            ServerMessage::Snapshot {
+                cursor: cursor(1, 0),
+                transcript: Box::new(transcript),
+            },
+            cx,
+        );
+        poll(&view, &program, cx);
+        assert!(cx.debug_bounds("chat-reaction-1").is_some());
+        assert!(cx.debug_bounds("chat-agree-2").is_none());
+        assert!(cx.debug_bounds("chat-fork-1").is_some());
+        assert!(cx.debug_bounds("chat-agree-1").is_none());
+        assert!(cx.debug_bounds("chat-fork-3").is_none());
+        let button = cx.debug_bounds("chat-agree-3").unwrap();
+        cx.simulate_click(button.center(), Modifiers::default());
+        match read(&mut stream) {
+            Some(ClientMessage::Command {
+                command:
+                    Command::Prompt {
+                        text,
+                        origin,
+                        attachments,
+                    },
+                ..
+            }) => {
+                assert_eq!(text, sheprd_chat_protocol::reaction::AGREE);
+                assert_eq!(origin, Some(TYPED_HERE));
+                assert!(attachments.is_empty());
+            }
+            other => panic!("expected a prompt, got {other:?}"),
+        }
+        poll(&view, &program, cx);
+        assert!(cx.debug_bounds("chat-agree-3").is_none());
+        assert!(cx.debug_bounds("chat-reaction-3").is_some());
     }
 
     #[gpui::test]
