@@ -42,6 +42,9 @@ impl Localize for Error {
                 fl!("error-config-invalid-line-height", table = *table)
             }
             Self::InvalidLongText => fl!("error-config-invalid-long-text"),
+            Self::InvalidLongTurnAlertMinutes => {
+                fl!("error-config-invalid-long-turn-alert-minutes")
+            }
             Self::InvalidProjectSizeTable => fl!("error-config-invalid-project-size-table"),
             Self::InvalidSidebarGap => fl!("error-config-invalid-sidebar-gap"),
             // `max` as Rust writes the `f32`, as the `Display` does.

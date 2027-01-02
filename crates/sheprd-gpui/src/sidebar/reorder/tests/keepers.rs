@@ -39,6 +39,7 @@ fn sessions() -> Sessions {
             kept("a-tree", Some(("repo-a", true))),
         ]),
         core_answers: true,
+        ..Sessions::default()
     }
 }
 

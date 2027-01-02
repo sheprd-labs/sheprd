@@ -170,6 +170,7 @@ impl Options {
                 | "credit-plan"
                 | "credit-unsupported"
                 | "space-offer"
+                | "long-running"
                 | "steps"
                 | "steps-open"
                 | "state-completed"
@@ -714,6 +715,9 @@ fn install(
     }
     if options.case == "space-offer" {
         view.preview_space_offer(PANE, "Preview", "Fix login timeout"); // i18n: data
+    }
+    if options.case == "long-running" {
+        steps::seed_long_running(view)?;
     }
     if options.case.starts_with("board") {
         board::seed(view, &options.case)?;

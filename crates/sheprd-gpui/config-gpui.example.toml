@@ -706,6 +706,10 @@ message_effects = true
 # 0 never stops it. Agents on Linux computers only. Settings > Chat edits this.
 # Command line: sheprd config set chat.sleep_after 60
 # sleep_after = 30
+# Show a red timer pill in the chat bar and red stopwatch alerts in the sidebar
+# once a running turn exceeds this many minutes (0-10080). 0 disables the alert.
+# Command line: sheprd config set chat.long_turn_alert_minutes 30
+# long_turn_alert_minutes = 20
 # When a chat uses Android tools such as adb, show a device button ("button"),
 # open the live screen automatically ("auto"), or skip detection ("off").
 # An explicit sheprd display open works in every mode.

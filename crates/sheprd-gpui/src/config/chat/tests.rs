@@ -473,3 +473,56 @@ fn sleep_after_defaults_to_half_an_hour_and_takes_zero_for_never() {
     let over = Preference::ChatSleepAfter(MAX_SLEEP_AFTER + 1);
     assert!(Config::save_preference_path(over, &path).is_err());
 }
+
+#[test]
+fn long_turn_alert_minutes_defaults_to_twenty_and_edits_via_cli_key() {
+    use crate::config::{Config, edit::parse_value};
+    let parse = |text: &str| Config::parse(text).map(|config| config.chat);
+    let default = parse("").unwrap();
+    assert_eq!(
+        default.long_turn_alert_minutes,
+        DEFAULT_LONG_TURN_ALERT_MINUTES
+    );
+    assert_eq!(default.long_turn_alert_ms(), Some(20 * 60_000));
+
+    let disabled = parse("[chat]\nlong_turn_alert_minutes = 0").unwrap();
+    assert_eq!(disabled.long_turn_alert_minutes, 0);
+    assert_eq!(disabled.long_turn_alert_ms(), None);
+
+    for bad in ["10081", "-1", "\"soon\""] {
+        assert!(parse(&format!("[chat]\nlong_turn_alert_minutes = {bad}")).is_err());
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("config-gpui.local.toml");
+    let daemon = dir.path().join("daemon.toml");
+    std::fs::write(&local, "").unwrap();
+    for value in ["0", "5", "45", "10080"] {
+        assert!(
+            Config::edit_key_at(
+                &local,
+                &daemon,
+                "chat.long_turn_alert_minutes",
+                Some(parse_value(value))
+            )
+            .unwrap()
+        );
+        let loaded = Config::parse(&std::fs::read_to_string(&local).unwrap()).unwrap();
+        assert_eq!(loaded.chat.long_turn_alert_minutes.to_string(), value);
+    }
+    assert!(
+        Config::edit_key_at(
+            &local,
+            &daemon,
+            "chat.long_turn_alert_minutes",
+            Some(parse_value("10081"))
+        )
+        .is_err()
+    );
+    assert!(Config::edit_key_at(&local, &daemon, "chat.long_turn_alert_minutes", None).unwrap());
+    let reset = Config::parse(&std::fs::read_to_string(&local).unwrap()).unwrap();
+    assert_eq!(
+        reset.chat.long_turn_alert_minutes,
+        DEFAULT_LONG_TURN_ALERT_MINUTES
+    );
+}

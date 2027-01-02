@@ -294,6 +294,8 @@ pub(crate) enum ChatMark {
     Background,
     /// The session could not start, or the agent stopped answering.
     Failed,
+    /// The current turn has run past the long-running alert threshold.
+    LongRunning,
     Starting,
 }
 
@@ -302,6 +304,7 @@ impl ChatMark {
         match self {
             Self::Background => "icons/status-background.svg",
             Self::Failed => "icons/status-failed.svg",
+            Self::LongRunning => "icons/status-long-running.svg",
             Self::Starting => "icons/status-starting.svg",
         }
     }
@@ -323,6 +326,8 @@ pub(crate) struct Indicators {
     /// Whether busy and finished rows carry a bar on their leading edge.
     pub(super) edge_rail: bool,
     colors: [u32; 5],
+    /// Red ink for alert marks such as a long-running turn.
+    alert: u32,
     /// The opacity of the row a mark sits in, as `f32` bits: moving marks
     /// draw in the window's mark layer, outside the row's own opacity.
     fade: u32,
@@ -372,6 +377,7 @@ impl Indicators {
                     },
                 )
             }),
+            alert: theme.ink(theme.palette[1]),
             fade: 1f32.to_bits(),
             mark: None,
             quiet: false,
@@ -388,6 +394,15 @@ impl Indicators {
         self.mark
     }
 
+    /// The color `mark` draws in, given its status's `base` color.
+    pub(super) fn mark_color(self, mark: ChatMark, base: u32) -> u32 {
+        match mark {
+            ChatMark::Starting => self.color(AgentStatus::Unknown),
+            ChatMark::LongRunning => self.alert,
+            ChatMark::Background | ChatMark::Failed => base,
+        }
+    }
+
     /// The same marks for a row whose status word is `quiet`.
     pub(super) fn worded(self, quiet: bool) -> Self {
         Self { quiet, ..self }
@@ -395,6 +410,9 @@ impl Indicators {
 
     /// The color of a row's status word.
     pub(super) fn word_color(self, status: AgentStatus) -> u32 {
+        if !self.quiet && self.mark == Some(ChatMark::LongRunning) {
+            return self.alert;
+        }
         self.color(if self.quiet {
             AgentStatus::Unknown
         } else {
@@ -454,6 +472,10 @@ impl Indicators {
         {
             return None;
         }
+        let color = match self.mark {
+            Some(ChatMark::LongRunning) => self.alert,
+            _ => self.color(status),
+        };
         Some(
             div()
                 .debug_selector(|| format!("rail-{key}"))
@@ -463,7 +485,7 @@ impl Indicators {
                 .bottom(relative(RAIL_INSET))
                 .w(px(RAIL_WIDTH))
                 .rounded_e(px(RAIL_WIDTH))
-                .bg(rgb(self.color(status))),
+                .bg(rgb(color)),
         )
     }
 }
@@ -504,10 +526,7 @@ pub(super) fn status_mark(
     bold: bool,
 ) -> Div {
     if let Some(mark) = indicators.mark {
-        let color = match mark {
-            ChatMark::Starting => indicators.color(AgentStatus::Unknown),
-            ChatMark::Background | ChatMark::Failed => color,
-        };
+        let color = indicators.mark_color(mark, color);
         return chat_mark(mark, font, indicators, color);
     }
     if indicators.icons != StatusIcons::Dots {

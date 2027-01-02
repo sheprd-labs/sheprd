@@ -391,6 +391,7 @@ embedded_icons! {
     "status-bar.svg",
     "status-closed.svg",
     "status-failed.svg",
+    "status-long-running.svg",
     "status-orbit.svg",
     "status-orca-blocked.svg",
     "status-orca-working.svg",

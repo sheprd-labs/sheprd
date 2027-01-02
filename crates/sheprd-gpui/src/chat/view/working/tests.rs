@@ -319,11 +319,23 @@ fn quiet_turn_after_assistant_reply_shows_waiting_instead_of_writing() {
             text: "Still waiting.".into(),
         },
     ]);
-    let fresh = Working::of_at(&transcript, 10_000 + QUIET_WRITING_MS - 1, Some(10_000)).unwrap();
+    let fresh = Working::of_at(
+        &transcript,
+        10_000 + QUIET_WRITING_MS - 1,
+        Some(10_000),
+        Some(crate::chat::LONG_TURN_MS),
+    )
+    .unwrap();
     assert_eq!(fresh.phase, Phase::Writing);
     assert_eq!(fresh.doing, "Writing");
 
-    let quiet = Working::of_at(&transcript, 10_000 + QUIET_WRITING_MS, Some(10_000)).unwrap();
+    let quiet = Working::of_at(
+        &transcript,
+        10_000 + QUIET_WRITING_MS,
+        Some(10_000),
+        Some(crate::chat::LONG_TURN_MS),
+    )
+    .unwrap();
     assert_eq!(quiet.phase, Phase::Working);
     assert_eq!(quiet.doing, "Waiting for background work");
 }
@@ -396,4 +408,49 @@ fn a_wait_below_the_first_line_is_read_from_the_whole_command() {
         tool(ToolKind::Execute, "`sleep 60`", ToolStatus::InProgress).command(),
         "sleep 60"
     );
+}
+
+#[core::prelude::v1::test]
+fn a_turn_past_twenty_minutes_is_marked_long_running() {
+    let mut transcript = working(Vec::new());
+    transcript.turn = Some(Turn {
+        started_ms: 10_000,
+        automated: false,
+        answered: false,
+    });
+    let at_limit = Working::of(&transcript, 10_000 + crate::chat::LONG_TURN_MS).unwrap();
+    assert!(!at_limit.long_running);
+
+    let past_limit = Working::of(&transcript, 10_000 + crate::chat::LONG_TURN_MS + 1_000).unwrap();
+    assert!(past_limit.long_running);
+
+    let hours = Working::of(&transcript, 10_000 + (3 * 60 + 56) * 60_000).unwrap();
+    assert!(hours.long_running);
+    let elapsed = hours.elapsed.unwrap().replace(['\u{2068}', '\u{2069}'], "");
+    assert_eq!(elapsed, "3h 56m");
+
+    // An unset epoch-zero timestamp must not trigger a bogus multi-decade alert.
+    transcript.turn = Some(Turn {
+        started_ms: 0,
+        automated: false,
+        answered: false,
+    });
+    let unset = Working::of(&transcript, 1_790_000_000_000).unwrap();
+    assert!(!unset.long_running);
+    assert_eq!(unset.elapsed, None);
+
+    // Custom threshold and disabled (None) threshold are respected.
+    transcript.turn = Some(Turn {
+        started_ms: 10_000,
+        automated: false,
+        answered: false,
+    });
+    let custom_short =
+        Working::of_at(&transcript, 10_000 + 6 * 60_000, None, Some(5 * 60_000)).unwrap();
+    assert!(custom_short.long_running);
+    let custom_long =
+        Working::of_at(&transcript, 10_000 + 25 * 60_000, None, Some(30 * 60_000)).unwrap();
+    assert!(!custom_long.long_running);
+    let disabled = Working::of_at(&transcript, 10_000 + 4 * 3_600_000, None, None).unwrap();
+    assert!(!disabled.long_running);
 }
