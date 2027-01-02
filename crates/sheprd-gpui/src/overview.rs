@@ -56,7 +56,8 @@ pub(crate) mod tests;
 pub(crate) use marks::Marks;
 pub(crate) use model::{Key, Open, Row, Sections, State};
 pub(crate) use replies::MAX_TEXT as MAX_REPLY;
-pub(crate) use squares::sample as sample_squares;
+pub use squares::AgentsAction;
+pub(crate) use squares::{QUESTION_PADDING, sample as sample_squares};
 // What the app badge, built where it is shown, reads of the user's marks.
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) use {
@@ -150,7 +151,7 @@ pub(crate) struct Page {
     idle_open: bool,
     alerts_open: bool,
     /// The status bar's square per agent, and its line.
-    squares: squares::Squares,
+    pub(crate) squares: squares::Squares,
     /// How many alerts the page last drew from, across its hosts.
     alerts_drawn: u64,
     /// The end of each blocked agent's pane, while the page is shown.

@@ -29,8 +29,15 @@ const MOST: f32 = 0.35;
 /// What the line keeps of a full bar before other items leave for the shelf.
 const LINE_ROOM: f32 = 60.;
 const CALL_ROOM: f32 = 260.;
+/// What a host's bar keeps for its own items, the shelf's button at least,
+/// beside the squares and a question.
+const BAR_REST: f32 = 110.;
 /// The share of the bar a question may keep, so it can be answered there.
 const QUESTION_MOST: f32 = 0.65;
+/// The widest the folded squares get: three counts of two digits.
+const FOLDED: f32 = 130.;
+/// What a host's layout leaves before the question.
+pub(crate) const QUESTION_PADDING: f32 = 8.;
 const LINE_GAP: f32 = 8.;
 const NAME_MOST: f32 = 200.;
 const BUTTON_PADDING: f32 = 7.;
@@ -100,6 +107,76 @@ impl SheprdWindow {
         }
     }
 
+    /// What the window's own question takes of a host's bar, where only it
+    /// gives way: one too long to answer there still says what it is about.
+    pub(super) fn squares_question_room(&self, bar: Pixels) -> Pixels {
+        let asks = self
+            .squares_line_room(bar)
+            .max(match &self.overview.squares.line {
+                Line::Needs {
+                    request: Some(request),
+                    given: None,
+                    ..
+                } if !fits(request) => bar * 0.4,
+                // The answer on its way, and Undo.
+                Line::Needs { given: Some(_), .. } => bar * 0.4,
+                _ => px(0.),
+            });
+        // Room before it, and as much for a wait that grows a digit.
+        (asks + px(QUESTION_PADDING * 2.)).min(self.hosted_line_room(bar))
+    }
+
+    /// The most a host's layout has for what it draws beside the squares.
+    pub(super) fn hosted_line_room(&self, bar: Pixels) -> Pixels {
+        (bar - self.squares_width(bar) - px(BAR_REST)).max(px(0.))
+    }
+
+    /// The squares side by side, unfolded.
+    fn squares_whole(&self) -> Pixels {
+        let squares = &self.overview.squares.squares;
+        let hosts = squares
+            .windows(2)
+            .filter(|pair| pair[0].row.endpoint != pair[1].row.endpoint)
+            .count();
+        px(squares.len() as f32 * (WIDTH + GAP) + hosts as f32 * HOST_GAP)
+    }
+
+    /// The squares as they show: folded, a count for each state at most.
+    fn squares_width(&self, bar: Pixels) -> Pixels {
+        if self.squares_fold(bar) {
+            px(FOLDED)
+        } else {
+            self.squares_whole()
+        }
+    }
+
+    /// Whether the squares would crowd the bar, and fold into counts.
+    pub(super) fn squares_fold(&self, bar: Pixels) -> bool {
+        self.squares_whole() > bar * MOST
+    }
+
+    /// The squares in words, for a screen reader.
+    pub(super) fn squares_label(&self) -> String {
+        let squares = &self.overview.squares;
+        fl!(
+            "squares-label",
+            needs = squares.count(Phase::Needs),
+            finished = squares.count(Phase::Finished),
+            working = squares.count(Phase::Working),
+            idle = squares.count(Phase::Idle)
+        )
+    }
+
+    /// One square in words: its agent, device and state.
+    pub(super) fn square_words(&self, square: &Square) -> String {
+        fl!(
+            "squares-hint",
+            agent = square.row.title.as_str(),
+            host = square.row.host.as_str(),
+            state = state_words(square.phase)
+        )
+    }
+
     /// The squares, and their list while it is open. `bar` is the bar's
     /// width, which decides whether they fold into counts.
     pub(crate) fn render_squares(
@@ -113,21 +190,9 @@ impl SheprdWindow {
         }
         let theme = &self.theme;
         let squares = &self.overview.squares;
-        let hosts = squares
-            .squares
-            .windows(2)
-            .filter(|pair| pair[0].row.endpoint != pair[1].row.endpoint)
-            .count();
-        let wide = squares.squares.len() as f32 * (WIDTH + GAP) + hosts as f32 * HOST_GAP;
         let counts = [Phase::Needs, Phase::Finished, Phase::Working, Phase::Idle]
             .map(|phase| (phase, squares.count(phase)));
-        let label = fl!(
-            "squares-label",
-            needs = counts[0].1,
-            finished = counts[1].1,
-            working = counts[2].1,
-            idle = counts[3].1
-        );
+        let label = self.squares_label();
         let open = squares.open;
         let strip = div()
             .id("agent-squares")
@@ -163,7 +228,7 @@ impl SheprdWindow {
                     this.open_squares(cx);
                 }
             }));
-        let strip = if px(wide) > bar * MOST {
+        let strip = if self.squares_fold(bar) {
             strip.gap(px(8.)).children(
                 counts
                     .into_iter()
@@ -211,13 +276,7 @@ impl SheprdWindow {
     /// easy to reach.
     fn square(&self, index: usize, square: &Square, apart: bool, cx: &App) -> Stateful<Div> {
         let theme = &self.theme;
-        let row = &square.row;
-        let hint = fl!(
-            "squares-hint",
-            agent = row.title.as_str(),
-            host = row.host.as_str(),
-            state = state_words(square.phase)
-        );
+        let hint = self.square_words(square);
         let called = self
             .overview
             .squares
@@ -276,6 +335,16 @@ impl SheprdWindow {
             })
             .into()
         }
+    }
+
+    /// The line while it is a question, for a host's layout.
+    pub(crate) fn render_squares_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.overview
+            .squares
+            .line
+            .is_question()
+            .then(|| self.render_squares_line(cx))
+            .flatten()
     }
 
     /// The line beside the squares; it takes the room the bar has left.
@@ -558,7 +627,7 @@ impl SheprdWindow {
     }
 
     /// Steps the line to the agent waiting after `pick`.
-    fn next_square(&mut self, pick: &Pick, cx: &mut Context<Self>) {
+    pub(super) fn next_square(&mut self, pick: &Pick, cx: &mut Context<Self>) {
         let squares = &mut self.overview.squares;
         let waiting: Vec<Pick> = squares.waiting().iter().map(|s| s.pick.clone()).collect();
         if waiting.is_empty() {

@@ -10,6 +10,8 @@ use crate::overview::tests::{
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use sheprd_chat_protocol::{Command, Cursor, PermissionId};
 
+mod hosted;
+
 fn observe(squares: &mut Squares, rows: Vec<(Row, Phase)>, now: Instant) -> bool {
     squares.observe(rows, now, |_| false)
 }

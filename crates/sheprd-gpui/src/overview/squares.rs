@@ -9,11 +9,13 @@
 //! it just rebuilt, and drawing reads what that tick prepared.
 // i18n: migrated
 
+mod hosted;
 mod listed;
 mod panel;
 mod view;
 
-pub(crate) use view::sample;
+pub use hosted::AgentsAction;
+pub(crate) use view::{QUESTION_PADDING, sample};
 
 use super::{Marks, Pick, Row, State, elapsed};
 use crate::{
@@ -141,6 +143,12 @@ pub(crate) struct Squares {
     open: bool,
     scroll: ScrollHandle,
     measured: Rc<Cell<Measured>>,
+    /// Steps with each change a frame would show, for a host's layout.
+    revision: u64,
+    /// Whether a host's layout has the plugin that draws them, and whether
+    /// it said so this frame.
+    pub(crate) plugged: bool,
+    pub(crate) plugged_seen: Rc<Cell<bool>>,
 }
 
 /// What the last frame measured of a question on the line.
@@ -286,12 +294,38 @@ fn fits(request: &Request) -> bool {
 }
 
 impl SheprdWindow {
-    /// Whether the bar shows the agents' squares at all.
+    /// Whether the bar shows the agents' squares at all. In a host's window
+    /// a plugin draws them, which the user can turn off.
     pub(crate) fn squares_shown(&self) -> bool {
+        self.squares_on() && (!self.hosted || self.overview.squares.plugged)
+    }
+
+    /// Whether there are squares to draw, and a bar to draw them in.
+    fn squares_on(&self) -> bool {
         self.config.status_bar.agents
             && self.status_bar_visible
             && !self.zen_layout()
             && !self.overview.squares.squares.is_empty()
+    }
+
+    /// Shows a change to the squares, here and in a host's layout.
+    fn squares_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = &mut self.overview.squares.revision;
+        *revision = revision.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// What tells a host's layout that the squares changed, or the room they
+    /// and the question have.
+    pub(crate) fn squares_stamp(&self) -> (u64, bool, u32, u32) {
+        let bar = self.hosted_bar();
+        let room = self.squares_question_room(bar);
+        (
+            self.overview.squares.revision,
+            self.squares_on(),
+            f32::from(bar).to_bits(),
+            f32::from(room).to_bits(),
+        )
     }
 
     /// Hands the squares the rows the Overview's tick just rebuilt.
@@ -320,7 +354,7 @@ impl SheprdWindow {
         let changed = squares.observe(rows, Instant::now(), |row| self.row_on_screen(row));
         self.overview.squares = squares;
         if changed {
-            cx.notify();
+            self.squares_changed(cx);
         }
     }
 
@@ -370,7 +404,7 @@ impl SheprdWindow {
             changed = true;
         }
         if changed {
-            cx.notify();
+            self.squares_changed(cx);
         }
     }
 
@@ -427,7 +461,7 @@ impl SheprdWindow {
             return false;
         }
         self.overview.squares.open = true;
-        cx.notify();
+        self.squares_changed(cx);
         true
     }
 
@@ -435,7 +469,7 @@ impl SheprdWindow {
     pub(crate) fn close_squares(&mut self, cx: &mut Context<Self>) -> bool {
         let was = std::mem::take(&mut self.overview.squares.open);
         if was {
-            cx.notify();
+            self.squares_changed(cx);
         }
         was
     }

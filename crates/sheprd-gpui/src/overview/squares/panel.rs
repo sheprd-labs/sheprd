@@ -5,7 +5,7 @@
 use super::{Phase, Square, view};
 use crate::{
     SheprdWindow,
-    config::{corners, mix},
+    config::{Theme, corners, mix},
     devices_overview::{
         history::{Counts, STEP, STEPS},
         padded,
@@ -38,6 +38,29 @@ pub(super) enum Cell {
     Worked(usize),
     Finished,
     Waited,
+}
+
+impl Cell {
+    /// Its color's place in [`shades`].
+    pub(super) fn shade(self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Worked(minutes) => minutes.clamp(1, SPAN),
+            Self::Finished => SPAN + 1,
+            Self::Waited => SPAN + 2,
+        }
+    }
+}
+
+/// Every color a cell can have.
+pub(super) fn shades(theme: &Theme) -> [u32; SPAN + 3] {
+    let working = view::color(Phase::Working, theme);
+    std::array::from_fn(|shade| match shade {
+        0 => mix(theme.surface, theme.foreground, 8),
+        minutes if minutes <= SPAN => mix(theme.surface, working, (30 + 70 * minutes / SPAN) as _),
+        shade if shade == SPAN + 1 => view::color(Phase::Finished, theme),
+        _ => view::color(Phase::Needs, theme),
+    })
 }
 
 /// An agent's two hours, oldest first, from its per-minute counts. One that
@@ -83,6 +106,34 @@ pub(super) fn cells(
 }
 
 impl SheprdWindow {
+    /// The agents the list has, those that call first.
+    pub(super) fn squares_listed(&self) -> Vec<&Square> {
+        let squares = &self.overview.squares;
+        let mut listed = squares.waiting();
+        let of = |phase| squares.squares.iter().filter(move |s| s.phase == phase);
+        listed.extend(of(Phase::Finished));
+        listed.extend(of(Phase::Working));
+        listed
+    }
+
+    /// How `square`'s agent stands, in words, and its last two hours.
+    pub(super) fn square_hours(&self, square: &Square, now: SystemTime) -> (String, Vec<Cell>) {
+        let since = square.row.since;
+        let state = match (square.phase, since.map(|since| elapsed(since, now))) {
+            (Phase::Needs, Some(since)) => fl!("squares-needs-since", since = since),
+            (Phase::Finished, Some(since)) => fl!("squares-finished-since", since = since),
+            (Phase::Needs, None) => fl!("squares-needs"),
+            (Phase::Finished, None) => fl!("squares-finished"),
+            (Phase::Working, _) => fl!("squares-working"),
+            (Phase::Idle, _) => fl!("squares-idle"),
+        };
+        let idle_minutes = since
+            .and_then(|since| now.duration_since(since).ok())
+            .and_then(|idle| usize::try_from(idle.as_secs() / STEP.as_secs()).ok());
+        let lane = self.overview.squares.history.lane(&square.pick.selector());
+        (state, cells(lane, square.phase, idle_minutes))
+    }
+
     pub(super) fn squares_list(
         &self,
         window: Size<Pixels>,
@@ -90,13 +141,10 @@ impl SheprdWindow {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let squares = &self.overview.squares;
-        let mut listed: Vec<&Square> = squares.waiting();
-        let of = |phase| squares.squares.iter().filter(move |s| s.phase == phase);
-        listed.extend(of(Phase::Finished));
-        listed.extend(of(Phase::Working));
         let idle = squares.count(Phase::Idle);
         let now = SystemTime::now();
-        let rows: Vec<_> = listed
+        let rows: Vec<_> = self
+            .squares_listed()
             .into_iter()
             .enumerate()
             .map(|(index, square)| self.squares_row(index, square, now, cx))
@@ -167,21 +215,7 @@ impl SheprdWindow {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let row = &square.row;
-        let since = row.since.map(|since| elapsed(since, now));
-        let state = match (square.phase, since) {
-            (Phase::Needs, Some(since)) => fl!("squares-needs-since", since = since),
-            (Phase::Finished, Some(since)) => fl!("squares-finished-since", since = since),
-            (Phase::Needs, None) => fl!("squares-needs"),
-            (Phase::Finished, None) => fl!("squares-finished"),
-            (Phase::Working, _) => fl!("squares-working"),
-            (Phase::Idle, _) => fl!("squares-idle"),
-        };
-        let idle_minutes = row
-            .since
-            .and_then(|since| now.duration_since(since).ok())
-            .and_then(|idle| usize::try_from(idle.as_secs() / STEP.as_secs()).ok());
-        let lane = self.overview.squares.history.lane(&square.pick.selector());
-        let cells = cells(lane, square.phase, idle_minutes);
+        let (state, cells) = self.square_hours(square, now);
         let pick = square.pick.clone();
         div()
             .id(("squares-row", index))
@@ -225,20 +259,8 @@ impl SheprdWindow {
     /// Painted as quads, so every agent's two hours stay one element each.
     fn squares_lane(&self, cells: Vec<Cell>) -> impl IntoElement {
         let theme = &self.theme;
-        let empty = mix(theme.surface, theme.foreground, 8);
-        let working = view::color(Phase::Working, theme);
-        let colors: Vec<u32> = cells
-            .into_iter()
-            .map(|cell| match cell {
-                Cell::Empty => empty,
-                Cell::Worked(minutes) => {
-                    let share = 30 + 70 * minutes.min(SPAN) / SPAN;
-                    mix(theme.surface, working, share as _)
-                }
-                Cell::Finished => view::color(Phase::Finished, theme),
-                Cell::Waited => view::color(Phase::Needs, theme),
-            })
-            .collect();
+        let shades = shades(theme);
+        let colors: Vec<u32> = cells.into_iter().map(|cell| shades[cell.shade()]).collect();
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {

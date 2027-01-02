@@ -109,6 +109,7 @@ fn catalog_has_all_native_commands_and_gpui_shortcuts() {
         (ToggleZenMode, &["ctrl-cmd-z"]),
         (DevicesOverview, &[]),
         (FloatingInbox, &[]),
+        (Plugins, &[]),
         (NotificationHistory, &[]),
         (ClearAllNotifications, &[]),
         (NewCoreTerminal, &[]),

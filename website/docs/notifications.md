@@ -129,6 +129,8 @@ A short question from a chat this window has open can be answered on that line, 
 
 Click the squares to list the agents with their last two hours, counted from when the window opened. A narrow bar shows counts instead of squares. To hide them, turn off **Agents** under **Settings > Status bar** (`[status_bar] agents = false`).
 
+In the Moonframe window the squares are a plugin, **Agent Squares**. Turn it off, or put another in its place, under **Settings > Plugins > Manage Plugins…**.
+
 ## Muting a device, workspace, or tab
 
 Right-click to quiet one place instead of everything:

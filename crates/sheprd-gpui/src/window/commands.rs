@@ -686,6 +686,10 @@ impl SheprdWindow {
                 crate::inbox::toggle(cx);
                 return;
             }
+            Command::Plugins => {
+                self.open_plugins(cx);
+                return;
+            }
             Command::NotificationHistory => {
                 self.show_notification_history(window, cx);
                 return;

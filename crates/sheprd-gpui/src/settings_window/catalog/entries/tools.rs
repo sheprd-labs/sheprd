@@ -402,6 +402,12 @@ pub(super) const TOOLS: &[Entry] = &[
     ),
     entry(
         Section::Plugins,
+        "plugins-app",
+        "settings-plugins-app",
+        "settings-plugins-app-description",
+    ),
+    entry(
+        Section::Plugins,
         "plugins-values",
         "settings-plugins-values",
         "settings-plugins-values-description",
