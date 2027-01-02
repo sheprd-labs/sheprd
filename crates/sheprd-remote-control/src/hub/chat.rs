@@ -424,6 +424,11 @@ impl Chat {
         read(&lock(&self.state).transcript)
     }
 
+    pub(crate) fn read_connected<R>(&self, read: impl FnOnce(&Transcript) -> R) -> Option<R> {
+        let state = lock(&self.state);
+        state.connected.then(|| read(&state.transcript))
+    }
+
     /// What a list row shows, without copying the transcript.
     pub(crate) fn summary(&self) -> Summary {
         let state = lock(&self.state);
@@ -617,6 +622,7 @@ impl Chat {
             viewed: true,
             reports: true,
             roles: true,
+            time_limits: true,
         };
         if thread::Builder::new()
             .name("herdr-remote-chat-writer".into())
@@ -802,7 +808,7 @@ fn write(
 pub(crate) fn relays_guest(command: &Command) -> bool {
     match command {
         Command::GuestPrompt { .. } | Command::SignCommit { .. } => true,
-        Command::Prompt { origin, .. } => {
+        Command::Prompt { origin, .. } | Command::PromptOnce { origin, .. } => {
             origin.as_ref().is_some_and(|origin| origin.guest.is_some())
         }
         _ => false,

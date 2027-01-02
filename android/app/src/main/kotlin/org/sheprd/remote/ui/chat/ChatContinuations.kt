@@ -1,6 +1,8 @@
 package org.sheprd.remote.ui.chat
 
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +20,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.sheprd.model.ContinueReply
 import org.sheprd.model.ContinueRequest
@@ -29,6 +32,12 @@ import org.sheprd.remote.net.RemoteStatusException
 import org.sheprd.remote.ui.design.AgentIcon
 import org.sheprd.remote.ui.design.AgentIconSize
 import org.sheprd.remote.ui.design.Tokens
+
+internal fun promptFork(pane: String, session: String, entry: Long) =
+    ContinueRequest("prompt", pane = pane, session = session, through = entry)
+
+private fun ResponsePoint.fork(pane: String, session: String) =
+    ContinueRequest("response", pane = pane, session = session, through = through, ended = ended)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,7 +70,7 @@ internal fun ResponseActions(
         ModalBottomSheet(onDismissRequest = { actions = false }) {
             TextButton(onClick = {
                 actions = false
-                onFork(ContinueRequest("response", pane = key.pane, session = session, through = point.through, ended = point.ended))
+                onFork(point.fork(key.pane, session))
             }, modifier = Modifier.fillMaxWidth()) { Text("Fork from this response") }
         }
     }
@@ -76,8 +85,10 @@ internal fun ChatContinuations(
     open: (PaneKey, String) -> Unit,
 ) {
     val (workspace, pane, initial, pending) = destination
+    val fromPrompt = initial.action == "prompt"
     val uncertain = pending != null
     val scope = rememberCoroutineScope()
+    var closed by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var rows by remember { mutableStateOf(emptyList<ContinueReply.Previous>()) }
     var sourceUnavailable by remember { mutableStateOf(false) }
@@ -98,7 +109,7 @@ internal fun ChatContinuations(
         return client.continuation(token, request)
     }
 
-    LaunchedEffect(previous, refresh) {
+    LaunchedEffect(previous, refresh, query, closed) {
         if (uncertain) {
             problem = "Check the existing request before trying again."
             return@LaunchedEffect
@@ -109,12 +120,26 @@ internal fun ChatContinuations(
         try {
             val row = previous
             if (row == null && initial.action == "history") {
-                if (pane != null) {
+                rows = emptyList()
+                val text = query.trim()
+                if (text.isNotEmpty()) {
+                    busy = "Searching saved chats…"
+                    delay(250)
+                }
+                if (!closed && pane != null && query.isEmpty()) {
                     val related = runCatching { ask(ContinueRequest("links", pane = pane)) }.getOrNull()
                     links = related?.links.orEmpty()
                     sourceUnavailable = related?.hasParent == true && links.none { it.parent }
                 }
-                rows = ask(initial).sessions
+                val reply = ask(initial.copy(query = text, closed = true.takeIf { closed }))
+                ensureActive()
+                if (closed && !reply.closed) {
+                    problem = "Update Sheprd on the computer to see recently closed chats."
+                    return@LaunchedEffect
+                }
+                rows = if (reply.searched || text.isEmpty()) reply.sessions else reply.sessions.filter { row ->
+                    listOf(row.title, row.branch.orEmpty(), row.agent, row.folder).any { it.contains(text, true) }
+                }
             } else {
                 val result = ask(row?.let { ContinueRequest("session", workspace.workspace, id = it.id) } ?: initial)
                 agent = result.agents.firstOrNull { if (row == null) it == result.agent else it != result.agent }
@@ -195,7 +220,11 @@ internal fun ChatContinuations(
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = ::back) { Icon(Icons.Default.Close, "Close") }
-                    Text(if (initial.action == "response") "Fork from response" else "Agent history", style = MaterialTheme.typography.titleLarge)
+                    Text(when (initial.action) {
+                        "prompt" -> "Fork from prompt"
+                        "response" -> "Fork from response"
+                        else -> "Agent history"
+                    }, style = MaterialTheme.typography.titleLarge)
                 }
                 busy?.let {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -212,21 +241,31 @@ internal fun ChatContinuations(
                 }
                 val preview = plan
                 if (!uncertain && preview == null && previous == null && initial.action == "history") {
-                    OutlinedTextField(query, { query = it }, label = { Text("Title, branch or agent") }, modifier = Modifier.fillMaxWidth())
-                    val matches = rows.filter { row -> listOf(row.title, row.branch.orEmpty(), row.agent, row.folder).any { it.contains(query, true) } }
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(closed, role = Role.Switch) { closed = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Recently Closed Chats", Modifier.weight(1f))
+                        Switch(checked = closed, onCheckedChange = null)
+                    }
+                    OutlinedTextField(query, { query = it }, label = { Text("Search messages, titles or branches") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyColumn {
                         if (sourceUnavailable) item { Text("The original chat is closed or unavailable.") }
-                        items(links, key = { "link:${it.pane}" }) { link ->
+                        if (!closed) items(links, key = { "link:${it.pane}" }) { link ->
                             TextButton(onClick = {
                                 val target = PaneKey(workspace.device, link.pane)
                                 if (link.parent) fleet.responseJump = target to link.through
                                 go(target, link.title)
                             }) { Text((if (link.parent) "From " else "Fork · ") + link.title) }
                         }
-                        if (matches.isEmpty() && busy == null && problem == null) item {
-                            Text(if (query.isBlank()) "No indexed Claude or Codex sessions for this project." else "No matching sessions.")
+                        if (rows.isEmpty() && busy == null && problem == null) item {
+                            Text(when {
+                                query.isNotBlank() -> "No matching sessions."
+                                closed -> "No recently closed chats for this project."
+                                else -> "No saved chats for this project."
+                            })
                         }
-                        items(matches, key = { it.id }) { row ->
+                        items(rows, key = { it.id }) { row ->
                             Card(onClick = {
                                 val existing = row.open
                                 if (existing == null) previous = row else go(PaneKey(workspace.device, existing), row.title)
@@ -235,8 +274,14 @@ internal fun ChatContinuations(
                                     leadingContent = { AgentIcon(agent = row.agent, size = AgentIconSize.MEDIUM) },
                                     headlineContent = { Text(row.title) },
                                     supportingContent = {
+                                        row.snippet?.let { Text(it, maxLines = 2) }
                                         Text("${row.agent} · ${row.branch ?: row.folder} · ${row.messages} messages")
-                                        row.updated?.let { Text(java.text.DateFormat.getDateInstance().format(java.util.Date(it))) }
+                                        val at = row.closedMs
+                                        if (at != null) {
+                                            Text("Closed " + android.text.format.DateUtils.getRelativeTimeSpanString(at))
+                                        } else {
+                                            row.updated?.let { Text(java.text.DateFormat.getDateInstance().format(java.util.Date(it))) }
+                                        }
                                     },
                                     trailingContent = { Text(if (row.open != null) "Open" else if (row.missing) "Folder missing" else "") },
                                 )
@@ -266,7 +311,7 @@ internal fun ChatContinuations(
                                 agent = choice
                             }
                         }
-                        item {
+                        if (!fromPrompt) item {
                             Text("Context", style = MaterialTheme.typography.titleSmall)
                             Choice(if (previous == null) "Visible transcript" else "Indexed transcript", mode == "context") { mode = "context" }
                             Choice("Last recorded reply", mode == "status") { mode = "status" }
@@ -280,7 +325,8 @@ internal fun ChatContinuations(
                             if (provider) Text("Codex keeps provider history through this turn, including private tool data or media absent from the preview. Usage may count toward your plan. Requires a compatible Codex version.")
                         }
                         item {
-                            if (previous == null) Text("Through this response only. Later messages, drafts and pending sends stay in the original.")
+                            if (fromPrompt) Text("Includes this prompt and stops before its reply. The new tab waits for your next message.")
+                            else if (previous == null) Text("Through this response only. Later messages, drafts and pending sends stay in the original.")
                             if (agent != preview.agent) Text("A different provider will receive this text. Review private details first.")
                             if (isolated) {
                                 Text("New branch with the visible transcript. The original checkout stays in place.")

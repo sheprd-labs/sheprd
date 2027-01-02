@@ -27,6 +27,7 @@ mod known;
 mod library;
 pub(crate) mod media;
 pub(crate) mod network;
+mod once;
 mod outbox;
 mod picks;
 mod pictures;
@@ -45,6 +46,7 @@ mod sign_in;
 mod steer;
 mod temporary;
 mod thread;
+mod time_limit;
 mod totals;
 mod watch;
 mod watchdog;
@@ -76,7 +78,7 @@ use crate::{context::Context, project::Projector, rpc};
 
 pub(crate) use handover::Handover;
 pub(crate) use keep::Start as ThreadStart;
-pub(crate) use media::ClientCaps;
+pub(crate) use media::{ClientCaps, Speaker};
 
 /// Bytes of logged changes kept, so a run of pictures cannot pin the log's
 /// memory; a client older than the log gets a snapshot.
@@ -273,6 +275,8 @@ struct Subscriber {
     /// Oldest entry id sent to a slim-tail subscriber; mutations to older
     /// entries are replaced with a no-op cursor advance until paged in.
     floor: Option<sheprd_chat_protocol::EntryId>,
+    /// Reads waiting for the saved IDs of a replay. Detaching drops them.
+    history_reads: Vec<(CommandId, Command)>,
     local: bool,
     media_budget: media::MediaBudget,
     shares: sharing::Shares,
@@ -289,6 +293,8 @@ struct Asked {
 pub(crate) struct Session<R: FnMut(Update)> {
     /// What the agent takes in a prompt besides text, from its handshake.
     accepts: crate::files::Accepts,
+    /// The model the running turn was sent to, as people know it.
+    answering: Option<String>,
     acp_session: Option<wire::SessionId>,
     standing: Option<Standing>,
     asked: HashMap<PermissionId, Asked>,
@@ -304,6 +310,8 @@ pub(crate) struct Session<R: FnMut(Update)> {
     sign_in: sign_in::State,
     /// Whether this harness advertised `loadSession` in `initialize`.
     can_load_session: bool,
+    /// ACP also allows resuming a session without replaying its messages.
+    can_resume_session: bool,
     /// Whether this harness takes prompts into a running turn.
     can_steer: bool,
     /// The whole commands of shell calls, which their titles cut short.
@@ -354,6 +362,8 @@ pub(crate) struct Session<R: FnMut(Update)> {
     next_permission: u64,
     next_pod: Option<std::time::Instant>,
     next_request: i64,
+    /// The chat is lent to another agent for one prompt, or coming back.
+    once: Option<once::Lent>,
     outbox: rpc::Outbox,
     pending: HashMap<i64, Pending>,
     pending_model: Option<String>,
@@ -387,6 +397,7 @@ pub(crate) struct Session<R: FnMut(Update)> {
     subscribers: Vec<Subscriber>,
     temporary: temporary::Temporary,
     thread: thread::Thread,
+    time_limit: time_limit::State,
     /// What `transcript` holds, kept as it changes.
     totals: totals::Totals,
     transcript: Transcript,
@@ -407,11 +418,13 @@ impl<R: FnMut(Update)> Session<R> {
         let mut transcript = Transcript::new(config.agent.clone());
         transcript.prompt_delivery_v1 = true;
         transcript.runs_commands = cfg!(unix);
+        transcript.private_commands = transcript.runs_commands;
         transcript.inbox = Some(sheprd_chat_protocol::inbox::State::new());
         transcript.draft = Some(Draft::default());
         // The saved conversation keeps Sheprd's notes; the chat shows the
         // person's words only, and the notes say what not to tell again.
         let mut told = crate::context::Told::default();
+        let native_history = config.history.is_some();
         if let Some(mut history) = config.history.take() {
             told = crate::context::hide(&mut history);
             for entry in &mut history.entries {
@@ -431,7 +444,8 @@ impl<R: FnMut(Update)> Session<R> {
         });
         known::seed(&config.known, config.harness, &mut transcript);
         let budget = budget::State::new(config.thread.as_ref());
-        let thread = thread::Thread::starting(&config, &mut transcript);
+        let time_limit = time_limit::State::open(config.thread.as_ref(), &mut transcript);
+        let mut thread = thread::Thread::starting(&config, &mut transcript);
         let opened = config
             .thread
             .take()
@@ -441,6 +455,7 @@ impl<R: FnMut(Update)> Session<R> {
                     start,
                     agent,
                     config.load.as_deref(),
+                    thread.settled() && (native_history || config.load.is_some()),
                     &mut transcript.entries,
                     config.cwd.clone(),
                 )
@@ -449,6 +464,9 @@ impl<R: FnMut(Update)> Session<R> {
         let mut last = transcript.last_entry_id();
         let (keep, thread_lock) = opened
             .map(|opened| {
+                if let Some(seen) = opened.thread.unheard_after {
+                    thread.rejoin(seen);
+                }
                 transcript.thread = Some(opened.thread);
                 transcript.truncated |= opened.has_earlier;
                 // The thread's file goes on from its newest entry, so ids never
@@ -493,6 +511,7 @@ impl<R: FnMut(Update)> Session<R> {
         let worktree_rail = worktree_rail::Watcher::disabled(&config.cwd);
         let mut session = Self {
             accepts: crate::files::Accepts::default(),
+            answering: None,
             acp_session: None,
             checkpoint: None,
             standing: None,
@@ -504,6 +523,7 @@ impl<R: FnMut(Update)> Session<R> {
             budget,
             sign_in: sign_in::State::Idle,
             can_load_session: false,
+            can_resume_session: false,
             can_steer: false,
             commands: pull_requests::Commands::default(),
             compacting: false,
@@ -533,6 +553,7 @@ impl<R: FnMut(Update)> Session<R> {
             next_permission: 0,
             next_pod: None,
             next_request: 0,
+            once: None,
             outbox,
             pending: HashMap::new(),
             pending_model: transcript.named_model.clone(),
@@ -556,6 +577,7 @@ impl<R: FnMut(Update)> Session<R> {
             subscribers: Vec::new(),
             temporary: temporary::Temporary::default(),
             thread,
+            time_limit,
             totals: totals::Totals::of(&transcript.entries),
             transcript,
             turn: None,
@@ -611,6 +633,7 @@ impl<R: FnMut(Update)> Session<R> {
 
     /// Opens the ACP connection.
     pub(crate) fn start(&mut self) {
+        self.agent_starts();
         let mut request = wire::InitializeRequest::new(acp::ProtocolVersion::V1).client_info(
             wire::Implementation::new("sheprd", env!("CARGO_PKG_VERSION")),
         );
@@ -641,7 +664,8 @@ impl<R: FnMut(Update)> Session<R> {
                 stderr,
             } if harness == self.harness => {
                 self.exited(code, &stderr);
-                if self.config.exit_with_agent {
+                // One that answers a single prompt is not the chat's own.
+                if self.config.exit_with_agent && !self.lent() {
                     self.keep_entries();
                     self.bye(ByeReason::Exiting);
                     return Flow::Exit;
@@ -652,9 +676,15 @@ impl<R: FnMut(Update)> Session<R> {
             }
             // An agent the chat switched away from.
             Input::Agent(..) | Input::AgentExited { .. } => {}
-            Input::Attach(attach) => self.attach(attach),
+            Input::Attach(attach) => {
+                self.time_limit.heard(attach.conn, attach.caps.speaker);
+                self.attach(attach);
+            }
             Input::Command { command, conn, id } => self.submit(conn, id, command),
-            Input::Detach(conn) => self.detach(conn),
+            Input::Detach(conn) => {
+                self.time_limit.left(conn);
+                self.detach(conn);
+            }
             Input::SteerPop { reply, session_id } => self.steer_pop(session_id.as_deref(), reply),
             Input::SteerConfirm {
                 delivered,
@@ -675,6 +705,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.release_unused_pod();
         self.save_history(turning != self.turn.is_some());
         self.shelve_later(std::time::Instant::now());
+        self.settle_once();
         self.take_launch().unwrap_or(Flow::Continue)
     }
 
@@ -689,6 +720,8 @@ impl<R: FnMut(Update)> Session<R> {
             .chain(self.watches.deadline())
             .chain(self.briefs.children.deadline())
             .chain(self.inbox.next)
+            .chain(self.time_limit_deadline())
+            .chain(self.once_over().then(std::time::Instant::now))
             .min()
     }
 
@@ -717,6 +750,7 @@ impl<R: FnMut(Update)> Session<R> {
         if self.shelf.holds() && self.reading_deadline().is_some_and(|due| due <= now) {
             self.unshelve();
         }
+        self.poll_time_limit(now);
         self.release_unused_pod();
         self.retry_network(now);
         self.poll_pod(now, false);
@@ -734,6 +768,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.poll_runs(now);
         self.poll_plan(now);
         self.poll_watchdog(now);
+        self.settle_once();
     }
 
     pub(crate) fn cursor(&self) -> Cursor {
@@ -836,7 +871,7 @@ impl<R: FnMut(Update)> Session<R> {
         if let Some(last) = clipped.last() {
             // The kept thread holds every entry whole: those still waiting
             // to be written go before their output is clipped.
-            self.keep_before_truncate(sheprd_chat_protocol::EntryId(last.id.0 + 1));
+            self.keep_before_clip(sheprd_chat_protocol::EntryId(last.id.0 + 1));
             self.compacting = true;
             for entry in clipped {
                 self.emit(Change::Replace { entry });
@@ -866,6 +901,12 @@ impl<R: FnMut(Update)> Session<R> {
     fn status(&mut self, status: Status) {
         if self.transcript.status != status {
             self.emit(Change::Status { status });
+            if matches!(
+                self.transcript.status,
+                Status::Failed { .. } | Status::Exited { .. }
+            ) {
+                self.finish_history_reads(Err(Rejection::NotReady));
+            }
         }
     }
 
@@ -945,7 +986,7 @@ impl<R: FnMut(Update)> Session<R> {
             message: message.to_owned(),
             restarts,
         });
-        self.clear_queue();
+        self.clear_queue(false);
         self.drop_guests(Rejection::NotReady);
     }
 }

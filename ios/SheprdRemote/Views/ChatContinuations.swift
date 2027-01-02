@@ -12,15 +12,18 @@ struct ContinuationRequest: Encodable, Sendable {
     var ticket: String?
     var mode: String?
     var agent: String?
+    var query: String?
+    var closed: Bool?
 }
 
 struct ContinuationReply: Decodable, Sendable {
     struct Previous: Decodable, Identifiable, Sendable {
         let id, title, agent, folder: String
-        let branch, open: String?
+        let branch, open, snippet: String?
         let missing: Bool
         let messages: Int
         let updated: Int64?
+        let closed_ms: Int64?
     }
     struct Relation: Decodable, Identifiable, Sendable {
         let pane, title: String
@@ -30,6 +33,8 @@ struct ContinuationReply: Decodable, Sendable {
     }
     let ticket, text, latest, agent, folder, state, error, pane: String?
     let agents: [String]?
+    let searched: Bool?
+    let closed: Bool?
     let sessions: [Previous]?
     let links: [Relation]?
     let omitted: Int?
@@ -65,6 +70,10 @@ struct ChatContinuations: View {
     var selection = ConversationDestination()
     let open: (PaneKey, String, EntryId?) -> Void
     @State private var query = ""
+    @State private var closed = false
+    @State private var searching = false
+    @State private var searchError: String?
+    @State private var retry = 0
     @State private var rows: [ContinuationReply.Previous] = []
     @State private var sourceUnavailable = false
     @State private var expired = false
@@ -79,6 +88,14 @@ struct ChatContinuations: View {
     @State private var uncertain = false
     @State private var resuming = false
     @State private var launched: PaneKey?
+
+    private var fromPrompt: Bool { selection.point?.isPrompt == true }
+
+    private var title: String {
+        if fromPrompt { return "Fork from prompt" }
+        if selection.point != nil { return "Fork from response" }
+        return previous != nil ? "Continue session" : "Agent history"
+    }
 
     var body: some View {
         NavigationStack {
@@ -105,7 +122,7 @@ struct ChatContinuations: View {
                 }
             }
             .disabled(busy != nil)
-            .navigationTitle(selection.point != nil ? "Fork from response" : previous != nil ? "Continue session" : "Agent history")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -123,9 +140,29 @@ struct ChatContinuations: View {
         .task { await load(nil) }
     }
 
-    private var filtered: [ContinuationReply.Previous] {
-        rows.filter { row in
-            query.isEmpty || [row.title, row.agent, row.branch ?? "", row.folder].contains { $0.localizedCaseInsensitiveContains(query) }
+    private func search(_ text: String) async {
+        searching = true
+        searchError = nil
+        rows = []
+        defer { if !Task.isCancelled { searching = false } }
+        do {
+            if !text.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
+            let request = ContinuationRequest(
+                action: "history", workspace: workspace.workspace, query: text, closed: closed ? true : nil
+            )
+            let reply = try await model.fleet.continuation(request, on: workspace.device)
+            try Task.checkCancellation()
+            if closed && reply.closed != true {
+                searchError = String(localized: "Update Sheprd on the computer to see recently closed chats.")
+                return
+            }
+            // Older hosts ignore the query and send their recent page.
+            rows = (reply.sessions ?? []).filter { row in
+                reply.searched == true || text.isEmpty ||
+                    [row.title, row.agent, row.branch ?? "", row.folder].contains { $0.localizedCaseInsensitiveContains(text) }
+            }
+        } catch {
+            if !Task.isCancelled { searchError = error.localizedDescription }
         }
     }
 
@@ -133,7 +170,7 @@ struct ChatContinuations: View {
         if sourceUnavailable {
             Text("The original chat is closed or unavailable.").foregroundStyle(.secondary)
         }
-        if !links.isEmpty {
+        if !closed && !links.isEmpty {
             Section("Related chats") {
                 ForEach(links) { link in
                     Button {
@@ -145,11 +182,23 @@ struct ChatContinuations: View {
             }
         }
         Section("This project · All worktrees") {
-            TextField("Title, branch or agent", text: $query)
-            if filtered.isEmpty && busy == nil && problem == nil {
-                Text(query.isEmpty ? "No indexed Claude or Codex sessions." : "No matching sessions.").foregroundStyle(.secondary)
+            Toggle("Recently Closed Chats", isOn: $closed)
+            TextField("Search messages, titles or branches", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if searching {
+                ProgressView("Searching saved chats…")
+            } else if let searchError {
+                Text(searchError).foregroundStyle(.secondary)
+                Button("Try again") { retry += 1 }
+            } else if rows.isEmpty {
+                if closed && query.isEmpty {
+                    Text("No recently closed chats for this project.").foregroundStyle(.secondary)
+                } else {
+                    Text(query.isEmpty ? "No saved chats for this project." : "No matching sessions.").foregroundStyle(.secondary)
+                }
             }
-            ForEach(filtered) { row in
+            ForEach(rows) { row in
                 Button {
                     if let existing = row.open {
                         open(PaneKey(device: workspace.device, pane: existing), row.title, nil)
@@ -161,8 +210,13 @@ struct ChatContinuations: View {
                         AgentIcon(agent: row.agent, size: 28)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(row.title).foregroundStyle(.primary)
+                            if let snippet = row.snippet { Text(verbatim: snippet).lineLimit(2).foregroundStyle(.secondary) }
                             Text("\(row.agent) · \(row.branch ?? row.folder) · \(row.messages) messages")
-                            if let date = row.updated { Text(Date(timeIntervalSince1970: Double(date) / 1000), style: .relative) }
+                            if let date = row.closed_ms {
+                                Text("Closed \(Date(timeIntervalSince1970: Double(date) / 1000), style: .relative) ago")
+                            } else if let date = row.updated {
+                                Text(Date(timeIntervalSince1970: Double(date) / 1000), style: .relative)
+                            }
                         }.font(.subheadline)
                         Spacer()
                         if row.open != nil { Text("Open") }
@@ -172,6 +226,7 @@ struct ChatContinuations: View {
                 }
             }
         }
+        .task(id: "\(retry)-\(closed)-\(query)") { await search(query.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     @ViewBuilder private func setup(_ plan: ContinuationReply) -> some View {
@@ -195,21 +250,15 @@ struct ChatContinuations: View {
                 .onChange(of: agent) { _, value in
                     if value != plan.agent && provider { mode = "context" }
                 }
-                Picker("Context", selection: $mode) {
-                    Text(previous == nil ? "Visible transcript" : "Indexed transcript").tag("context")
-                    Text("Last recorded reply").tag("status")
-                    if plan.worktrees == true {
-                        Text("New worktree · After this turn").tag("worktree_turn")
-                        Text("New worktree · Current tracked files").tag("worktree_current")
-                    }
-                    if plan.native == true && agent == "codex" {
-                        Text("Codex session fork").tag("provider")
-                    }
+                if !fromPrompt {
+                    contextPicker(plan)
                 }
                 if provider {
                     Text("Codex keeps provider history through this turn, including private tool data or media absent from the preview. Usage may count toward your plan. Requires a compatible Codex version.")
                 }
-                if selection.point != nil {
+                if fromPrompt {
+                    Text("Includes this prompt and stops before its reply. The new tab waits for your next message.")
+                } else if selection.point != nil {
                     Text("Through this response only. Later messages, pending sends and drafts stay in the original.")
                 }
                 if agent != plan.agent { Text("A different provider will receive this text. Check for private details.") }
@@ -240,6 +289,20 @@ struct ChatContinuations: View {
         }.disabled(locked)
     }
 
+    private func contextPicker(_ plan: ContinuationReply) -> some View {
+        Picker("Context", selection: $mode) {
+            Text(previous == nil ? "Visible transcript" : "Indexed transcript").tag("context")
+            Text("Last recorded reply").tag("status")
+            if plan.worktrees == true {
+                Text("New worktree · After this turn").tag("worktree_turn")
+                Text("New worktree · Current tracked files").tag("worktree_current")
+            }
+            if plan.native == true && agent == "codex" {
+                Text("Codex session fork").tag("provider")
+            }
+        }
+    }
+
     private func load(_ row: ContinuationReply.Previous?) async {
         previous = row
         problem = nil
@@ -248,7 +311,12 @@ struct ChatContinuations: View {
         do {
             let request: ContinuationRequest
             if let point = selection.point {
-                request = .init(action: "response", pane: pane, session: selection.session, through: point.id, ended: point.ended)
+                switch point {
+                case let .userPrompt(id):
+                    request = .init(action: "prompt", pane: pane, session: selection.session, through: id)
+                case let .response(id, ended):
+                    request = .init(action: "response", pane: pane, session: selection.session, through: id, ended: ended)
+                }
             } else if let row {
                 request = .init(action: "session", workspace: workspace.workspace, id: row.id)
             } else {
@@ -257,7 +325,6 @@ struct ChatContinuations: View {
                     links = related?.links ?? []
                     sourceUnavailable = related?.has_parent == true && !links.contains { $0.parent }
                 }
-                rows = try await model.fleet.continuation(.init(action: "history", workspace: workspace.workspace), on: workspace.device).sessions ?? []
                 return
             }
             let plan = try await model.fleet.continuation(request, on: workspace.device)
