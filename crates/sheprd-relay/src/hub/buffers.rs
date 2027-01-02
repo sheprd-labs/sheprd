@@ -5,7 +5,7 @@ use crate::{
     bucket::source_key,
     guard::{exempt, wide_key},
     hub::{Buffer, Hub, tally::Counts},
-    metrics::BufferLimit,
+    metrics::{BufferLimit, BufferStage},
 };
 use std::{net::IpAddr, sync::Arc};
 
@@ -36,8 +36,17 @@ impl Hub {
     /// that address's or block's share of it. A private address, which
     /// only a relay on a private network sees, has only the total.
     pub fn reserve_buffer(self: &Arc<Self>, address: IpAddr, bytes: u64) -> Option<Buffer> {
+        self.reserve_for(address, bytes, BufferStage::Connection)
+    }
+
+    pub(crate) fn reserve_for(
+        self: &Arc<Self>,
+        address: IpAddr,
+        bytes: u64,
+        stage: BufferStage,
+    ) -> Option<Buffer> {
         self.reserve_within(address, bytes, Budget::Full)
-            .inspect_err(|limit| self.metrics.signals.buffer_refused(*limit))
+            .inspect_err(|limit| self.metrics.signals.buffer_refused(*limit, stage))
             .ok()
     }
 

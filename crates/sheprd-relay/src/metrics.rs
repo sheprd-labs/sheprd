@@ -9,6 +9,7 @@ mod signals;
 mod webhooks;
 
 pub use crate::ops::metrics::Login;
+pub(crate) use signals::BufferStage;
 pub use signals::{
     Arrival, AuthFailure, BufferLimit, Dropped, Fault, Handshake, HandshakeFailure, RateLimited,
     Refusal, Signals, Stage,

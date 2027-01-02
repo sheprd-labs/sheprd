@@ -119,20 +119,12 @@ pub(super) async fn run(
                 }
             }
         };
-        // Jitter, so a relay restarting does not see every computer at once.
-        let jitter = Duration::from_millis(u64::from(rand_byte()) * 4);
         tokio::select! {
-            () = tokio::time::sleep(delay + jitter) => {}
+            () = tokio::time::sleep(client::reconnect_delay(delay)) => {}
             _ = stopped.wait_for(|stop| *stop) => return,
         }
         wait = (wait * 2).min(LONGEST);
     }
-}
-
-fn rand_byte() -> u8 {
-    let mut byte = [0];
-    let _ = getrandom::fill(&mut byte);
-    byte[0]
 }
 
 /// Listens over QUIC, or over a WebSocket until QUIC gets through.

@@ -1,5 +1,5 @@
 use sheprd_relay::{Endpoint, client};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 /// Why adding a nearby Sheprd, or reaching one through a relay, failed.
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +58,7 @@ pub enum Error {
     Relay {
         endpoint: String,
         #[source]
-        source: client::Error,
+        source: Arc<client::Error>,
     },
     #[error("This relay has banned your network address{0}")]
     RelayBanned(sheprd_relay::ban::Ban),
@@ -81,17 +81,15 @@ pub enum Error {
 
 impl Error {
     /// Keep an explicit ban visible if later relays also fail.
-    pub(super) fn record_relay(&mut self, endpoint: &Endpoint, source: client::Error) {
-        if !matches!(
-            self,
-            Self::Relay {
-                source: client::Error::Banned(_),
-                ..
-            }
-        ) {
+    pub(super) fn record_relay(
+        &mut self,
+        endpoint: &Endpoint,
+        source: impl Into<Arc<client::Error>>,
+    ) {
+        if self.ban().is_none() {
             *self = Self::Relay {
                 endpoint: endpoint.to_string(),
-                source,
+                source: source.into(),
             };
         }
     }
@@ -99,11 +97,11 @@ impl Error {
     /// The relay ban that stopped this, if one did.
     pub(super) fn ban(&self) -> Option<sheprd_relay::ban::Ban> {
         match self {
-            Self::Relay {
-                source: client::Error::Banned(ban),
-                ..
-            }
-            | Self::RelayBanned(ban) => Some(*ban),
+            Self::Relay { source, .. } => match source.as_ref() {
+                client::Error::Banned(ban) => Some(*ban),
+                _ => None,
+            },
+            Self::RelayBanned(ban) => Some(*ban),
             _ => None,
         }
     }
