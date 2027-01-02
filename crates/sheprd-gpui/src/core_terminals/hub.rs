@@ -333,10 +333,10 @@ pub(super) fn restarts() -> u64 {
 
 /// Blocking: a fresh link to this computer's core for a start that began
 /// after `seen` restarts and found the core starting no terminals, because
-/// its executable was replaced while it ran or its holder is stuck. The core is restarted
-/// from the same `herdr-core` a start would use, unless another start
-/// already restarted it since, when this only joins the new one; programs
-/// in its terminals keep running.
+/// its executable was replaced while it ran or its holder is stuck. The core
+/// is restarted from the same `herdr-core` a start would use, unless another
+/// start already restarted it since, when this only joins the new one;
+/// programs in its terminals keep running.
 pub(super) fn repair(seen: u64) -> Result<CoreBackend, Error> {
     let _restart = restart_lock();
     let endpoint = Endpoint::resolve(sheprd_client::login_env::var)?;

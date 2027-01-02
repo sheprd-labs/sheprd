@@ -4,6 +4,10 @@
 //! itself confirms it, Sheprd restarts the core, which the programs in its
 //! terminals survive, and a window says so. Another computer's core is
 //! watched by the Sheprd running there.
+//!
+//! The restart gives the holder a core with a fresh link. It cannot wake a
+//! holder that is itself frozen: the restart then fails, the window says so,
+//! and the new core serves the same programs once the holder goes on.
 
 use super::{Error, hub};
 use sheprd_core_client::{Core, Endpoint, stall};

@@ -49,9 +49,19 @@ fn named(core: &Core) -> Option<(String, i32)> {
     }
 }
 
+fn restart(sandbox: &Sandbox) -> crate::Result<()> {
+    crate::restart(
+        std::path::Path::new(&sandbox.binary),
+        |command| {
+            command.env_clear().envs(sandbox.vars.iter().cloned());
+        },
+        Duration::from_secs(20),
+    )
+}
+
 #[test]
 #[ignore = "needs HERDR_CORE_TEST_BINARY"]
-fn a_stuck_holder_is_confirmed_and_a_restart_keeps_its_programs() {
+fn a_stuck_holder_is_found_and_restarts_keep_its_programs() {
     let binary = std::env::var_os("HERDR_CORE_TEST_BINARY").expect("HERDR_CORE_TEST_BINARY");
     let sandbox = Sandbox::start(binary);
     let core = sandbox.connect();
@@ -70,17 +80,26 @@ fn a_stuck_holder_is_confirmed_and_a_restart_keeps_its_programs() {
         .unwrap();
     let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     let stopped = Stopped::new(status["holder"]["pid"].to_string());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !stall::suspected(&core.list(false).unwrap().terminals) {
+        assert!(
+            Instant::now() < deadline,
+            "the stuck holder is not suspected"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert!(stall::confirm(&core).unwrap());
-    drop(stopped);
 
-    crate::restart(
-        std::path::Path::new(&sandbox.binary),
-        |command| {
-            command.env_clear().envs(sandbox.vars.iter().cloned());
-        },
-        Duration::from_secs(20),
-    )
-    .unwrap();
+    // No core can use a holder that is still frozen, so this restart fails.
+    // It must lose nothing: the core it left starting finds the holder, and
+    // the same program in it, once the holder goes on.
+    assert!(restart(&sandbox).is_err());
+    drop(stopped);
+    let core = sandbox.connect();
+    assert_eq!(named(&core).as_ref(), Some(&before));
+    assert!(!stall::confirm(&core).unwrap());
+
+    restart(&sandbox).unwrap();
     let core = sandbox.connect();
     assert_eq!(named(&core), Some(before));
     assert!(!stall::confirm(&core).unwrap());
