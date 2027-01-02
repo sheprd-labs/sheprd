@@ -3,7 +3,6 @@ use sheprd_chat_protocol::{
     RailBadge, RailComponent, RailPanel, RailProgress, RailSource, RailTone, WorktreeRailPanel,
     worktree_rail::upsert_in,
 };
-use std::time::Duration;
 use tempfile::TempDir;
 
 fn sample_worktree_panel(id: &str, title: &str, source: RailSource) -> WorktreeRailPanel {
@@ -105,8 +104,12 @@ fn sibling_chats_in_same_worktree_share_panels_and_see_automation_updates() {
     });
     assert!(acked);
 
-    // Tab A picks up Tab B's findings on its next watcher tick.
-    let due = tab_a.session.next_tick().expect("poll scheduled") + Duration::from_millis(1);
+    // The session's earliest deadline can belong to the separate review watcher.
+    let due = tab_a
+        .session
+        .worktree_rail
+        .next_tick()
+        .expect("rail poll scheduled");
     tab_a.session.tick(due);
     let ids_a: Vec<&str> = tab_a
         .session
@@ -127,7 +130,12 @@ fn sibling_chats_in_same_worktree_share_panels_and_see_automation_updates() {
         id: remove_id,
     });
     assert_eq!(tab_b.session.transcript().worktree_rail_panels.len(), 1);
-    let due2 = tab_a.session.next_tick().expect("poll scheduled") + Duration::from_millis(1);
+    let due2 = tab_a
+        .session
+        .worktree_rail
+        .next_tick()
+        .expect("rail poll rescheduled");
+    assert!(due2 > due);
     tab_a.session.tick(due2);
     assert_eq!(tab_a.session.transcript().worktree_rail_panels.len(), 1);
     assert_eq!(
