@@ -16,6 +16,7 @@ use zeroize::Zeroize;
 // keep-sorted start
 mod account;
 mod auxiliary;
+mod catalog;
 mod connect;
 mod inventory;
 mod local;
@@ -34,6 +35,9 @@ pub(in crate::settings_window) struct Page {
     #[cfg(test)]
     helper: Option<std::path::PathBuf>,
     saved: Option<Snapshot>,
+    blocked: std::collections::HashSet<String>,
+    provider_offset: usize,
+    warning: Option<String>,
     inventory_revision: u64,
     grant: Option<remote::Grant>,
     _remote_owner: Option<Subscription>,
@@ -48,6 +52,33 @@ pub(in crate::settings_window) struct Page {
     expanded: Option<String>,
     offset: usize,
     returning: bool,
+}
+
+// These guards also cover denied operations, failed thread creation, and
+// queued login events discarded when the page closes.
+struct PrivateRequest(Request);
+
+impl Drop for PrivateRequest {
+    fn drop(&mut self) {
+        if let Operation::Test { draft, .. }
+        | Operation::Save { draft, .. }
+        | Operation::Oauth { draft, .. }
+        | Operation::OauthManual { draft, .. } = &mut self.0.op
+        {
+            draft.key.zeroize();
+        }
+    }
+}
+
+struct PrivateEvent(Event);
+
+impl Drop for PrivateEvent {
+    fn drop(&mut self) {
+        if let Event::Login { url, code, .. } = &mut self.0 {
+            url.zeroize();
+            code.zeroize();
+        }
+    }
 }
 
 struct Pending {
@@ -128,6 +159,8 @@ impl Page {
         self.pending = None;
         self.local = None;
         self.saved = None;
+        self.blocked.clear();
+        self.provider_offset = 0;
         self.expanded = None;
         self.offset = 0;
     }
@@ -142,10 +175,10 @@ impl Page {
         }
     }
 
-    fn progress(&mut self, event: Event, cx: &mut App) {
+    fn progress(&mut self, mut event: PrivateEvent, cx: &mut App) {
         let Some(job) = &mut self.running else { return };
-        match event {
-            Event::Progress { message } => job.message = safe_text(&message, 240),
+        match &mut event.0 {
+            Event::Progress { message } => job.message = safe_text(message, 240),
             Event::Login {
                 url,
                 code,
@@ -155,25 +188,31 @@ impl Page {
                     return;
                 };
                 if job.login.is_some()
-                    || !connect::trusted_login(&form.preset.kind, &url)
-                    || expires_in == 0
+                    || !connect::trusted_login(&form.preset.kind, url)
+                    || *expires_in == 0
                 {
                     self.stop(cx);
                     self.notice = Some(fl!("settings-models-bad-login"));
                     return;
                 }
                 job.login = Some(Login {
-                    url,
-                    code: (form.preset.kind != "openai-codex")
-                        .then(|| crate::chat::device_code(&code).map(str::to_owned))
-                        .flatten(),
-                    expires: Instant::now() + Duration::from_secs(expires_in.min(960)),
+                    url: std::mem::take(url),
+                    code: (form.preset.kind != "openai-codex"
+                        && crate::chat::device_code(code).is_some())
+                    .then(|| std::mem::take(code)),
+                    expires: Instant::now() + Duration::from_secs((*expires_in).min(960)),
                 });
                 job.message = fl!("settings-models-wait");
             }
             Event::Result { .. } | Event::Error { .. } => {}
         }
     }
+}
+
+// Endpoints and IDs must read exactly as they will be used. Filtering or
+// truncating them could make two different consent destinations look alike.
+fn safe_identity(text: &str) -> bool {
+    !text.chars().any(sheprd_client::text::unsafe_char)
 }
 
 fn failure(error: Error) -> String {
@@ -203,6 +242,8 @@ impl SettingsWindow {
     }
 
     fn run_models(&mut self, op: Operation, cx: &mut Context<Self>) {
+        let request = PrivateRequest(Request::new(PROFILE, op));
+        let op = &request.0.op;
         if self.section != Section::Models
             || self.models.running.is_some()
             || self.quitting
@@ -210,7 +251,7 @@ impl SettingsWindow {
         {
             return;
         }
-        if !self.permits_models(&op, cx) {
+        if !self.permits_models(op, cx) {
             return;
         }
         let remote = self.models.grant.as_ref().map(|grant| grant.client.clone());
@@ -244,7 +285,7 @@ impl SettingsWindow {
             self.models.inventory_revision = source.read(cx).chats.agents.revision();
         }
         let loading = snapshot_request || local_status || search;
-        let message = match &op {
+        let message = match op {
             Operation::Local { action, .. } => local::message(action),
             Operation::Import { .. } => fl!("settings-models-importing"),
             Operation::Snapshot => fl!("settings-models-loading"),
@@ -253,7 +294,14 @@ impl SettingsWindow {
             Operation::Oauth { .. } | Operation::OauthManual { .. } => {
                 fl!("settings-models-start-login")
             }
-            _ => fl!("settings-models-updating"),
+            Operation::Refresh { .. }
+            | Operation::Enable { .. }
+            | Operation::SignOut { .. }
+            | Operation::Remove { .. }
+            | Operation::Select { .. }
+            | Operation::Tune { .. }
+            | Operation::Model { .. }
+            | Operation::Auxiliary { .. } => fl!("settings-models-updating"),
         };
         let token = Arc::new(AtomicBool::new(false));
         self.models.running = Some(Running {
@@ -278,12 +326,12 @@ impl SettingsWindow {
         let worker = std::thread::Builder::new()
             .name("models".into())
             .spawn(move || {
-                let mut request = Request::new(PROFILE, op);
                 let result = (|| {
                     let progress = |event| {
+                        let event = PrivateEvent(event);
                         if importing
-                            || (oauth && matches!(event, Event::Progress { .. }))
-                            || (!oauth && matches!(event, Event::Login { .. }))
+                            || (oauth && matches!(event.0, Event::Progress { .. }))
+                            || (!oauth && matches!(event.0, Event::Login { .. }))
                         {
                             return;
                         }
@@ -294,27 +342,22 @@ impl SettingsWindow {
                     if let Some(remote) = remote {
                         if let Some(receiver) = receiver {
                             return remote
-                                .run_with_callback(&request, &cancel, progress, &receiver);
+                                .run_with_callback(&request.0, &cancel, progress, &receiver);
                         }
-                        return remote.run(&request, &cancel, progress);
+                        return remote.run(&request.0, &cancel, progress);
                     }
                     #[cfg(not(test))]
                     let helper = crate::bundled::locate(crate::bundled::SHEPRD_ACP);
                     let path = helper.ok_or(Error::Incompatible)?;
                     if let Some(receiver) = receiver {
                         return providers::run_with_callback(
-                            &path, &request, &cancel, progress, &receiver,
+                            &path, &request.0, &cancel, progress, &receiver,
                         );
                     }
-                    providers::run(&path, &request, &cancel, progress)
+                    providers::run(&path, &request.0, &cancel, progress)
                 })();
-                if let Operation::Test { draft, .. }
-                | Operation::Save { draft, .. }
-                | Operation::Oauth { draft, .. }
-                | Operation::OauthManual { draft, .. } = &mut request.op
-                {
-                    draft.key.zeroize();
-                }
+                drop(request);
+                let result = result.and_then(catalog::Catalog::prepare);
                 let _ = terminal.send_blocking(result);
             });
         if let Err(err) = worker {
@@ -351,6 +394,21 @@ impl SettingsWindow {
                 }
                 view.models.stop(cx);
                 match result {
+                    Err(Error::Operation { code, .. })
+                        if !loading
+                            && !preview
+                            && matches!(code.as_str(), "cleanup" | "storage") =>
+                    {
+                        // The helper publishes before syncing and deleting old credentials.
+                        // Storage also covers pre-publication errors. Read back once.
+                        view.models.invalidate(cx);
+                        view.models.warning = Some(if code == "cleanup" {
+                            fl!("settings-models-cleanup")
+                        } else {
+                            fl!("settings-models-storage")
+                        });
+                        view.run_models(Operation::Snapshot, cx);
+                    }
                     Err(Error::Operation { code, .. }) if code == "stale" => {
                         // A sign-out or edit in another helper invalidates
                         // all staged operations, including credential reuse.
@@ -380,8 +438,9 @@ impl SettingsWindow {
                     }
                     Err(_) if view.host.is_some() => view.disconnect_models(cx),
                     Err(err) => view.models.notice = Some(failure(err)),
-                    Ok(snapshot) if snapshot.profile != PROFILE => view.close_models(cx),
-                    Ok(snapshot) if preview => {
+                    Ok(catalog) if catalog.snapshot.profile != PROFILE => view.close_models(cx),
+                    Ok(catalog) if preview => {
+                        let snapshot = catalog.snapshot;
                         let preview = view.models.form.as_ref().and_then(|form| {
                             if let Some(id) = &form.id {
                                 return snapshot.providers.iter().find(|p| &p.id == id);
@@ -397,7 +456,8 @@ impl SettingsWindow {
                         view.models.notice =
                             Some(fl!("settings-models-tested", models = names.join(", ")));
                     }
-                    Ok(snapshot) => {
+                    Ok(catalog) => {
+                        let snapshot = catalog.snapshot;
                         let empty_search = search
                             && snapshot
                                 .local
@@ -405,6 +465,7 @@ impl SettingsWindow {
                                 .is_some_and(|state| state.results.is_empty());
                         view.update_local(&snapshot, cx);
                         view.models.accept(snapshot, cx);
+                        view.models.blocked = catalog.blocked;
                         if empty_search {
                             view.models.notice = Some(fl!("settings-models-local-none"));
                         }
@@ -417,6 +478,9 @@ impl SettingsWindow {
                         } else if snapshot_request {
                             view.refresh_model_agents(true, cx);
                         }
+                        if catalog.hidden {
+                            view.models.notice = Some(fl!("settings-models-hidden"));
+                        }
                     }
                 }
                 cx.notify();
@@ -426,12 +490,11 @@ impl SettingsWindow {
     }
 
     fn publish_models(&self, cx: &mut Context<Self>) {
-        let (Some(source), Some(saved)) = (self.source.upgrade(), self.models.saved.as_ref())
-        else {
+        let Some(saved) = self.models.saved.as_ref() else {
             return;
         };
         let ssh = self.models.grant.as_ref().map(|g| g.client.target());
-        source.update(cx, |window, cx| window.models_changed(ssh, saved, cx));
+        crate::SheprdWindow::publish_model_choices(ssh, saved, cx);
     }
 }
 

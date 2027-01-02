@@ -20,7 +20,11 @@ impl SettingsWindow {
         if form.preset.kind != "openai-codex" || form.preset.auth != "oauth" {
             return;
         }
-        let draft = form.draft(cx);
+        let Some(draft) = form.draft(cx) else {
+            self.models.notice = Some(fl!("settings-models-unsafe-text"));
+            cx.notify();
+            return;
+        };
         if draft.alias.is_empty() || draft.endpoint != form.preset.endpoint {
             self.models.notice = Some(fl!("settings-models-incomplete"));
             cx.notify();

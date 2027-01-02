@@ -44,14 +44,7 @@ pub(super) fn destination<'a>(
     saved: &'a Snapshot,
     choice: &str,
 ) -> Option<(&'a Provider, &'a Model)> {
-    let mut matches = saved.providers.iter().flat_map(|p| {
-        p.models
-            .iter()
-            .filter(|m| m.choice == choice)
-            .map(move |m| (p, m))
-    });
-    let (provider, model) = matches.next()?;
-    (matches.next().is_none() && eligible(saved, provider, model)).then_some((provider, model))
+    super::catalog::destination(saved, choice).filter(|(p, m)| eligible(saved, p, m))
 }
 
 impl SettingsWindow {

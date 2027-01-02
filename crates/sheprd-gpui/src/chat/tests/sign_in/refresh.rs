@@ -53,6 +53,34 @@ fn saved() -> Snapshot {
 }
 
 #[gpui::test]
+fn settings_refreshes_each_window_without_replacing_its_selection(cx: &mut TestAppContext) {
+    let (east, _east_peer, east_cx) = overlay::open(cx, ConnectTarget::Local);
+    let east_program = Program::new();
+    let _east_stream =
+        overlay::attach_with(&east, &east_program, moltis_models("opaque-east"), east_cx);
+    let (west, _west_peer, west_cx) = overlay::open(cx, ConnectTarget::Local);
+    let west_program = Program::new();
+    let _west_stream =
+        overlay::attach_with(&west, &west_program, moltis_models("opaque-west"), west_cx);
+
+    for ssh in [Some("other-host"), None] {
+        cx.update(|cx| SheprdWindow::publish_model_choices(ssh, &saved(), cx));
+        for (view, choice) in [(&east, "opaque-east"), (&west, "opaque-west")] {
+            view.read_with(cx, |window, _| {
+                let pane = window.chats.pane("w1:p1").unwrap();
+                assert_eq!(pane.updating_models(), ssh.is_none());
+                assert_eq!(
+                    pane.session
+                        .transcript()
+                        .current_choice(OptionCategory::Model),
+                    Some(choice)
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn refresh_and_explicit_endpoint_selection_each_wait_for_worker_options(cx: &mut TestAppContext) {
     let (view, _peer, cx) = overlay::open(cx, ConnectTarget::Local);
     let program = Program::new();

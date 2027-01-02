@@ -9,6 +9,7 @@ pub(super) struct Form {
     pub(super) preset: Preset,
     pub(super) id: Option<String>,
     has_key: bool,
+    original_manual: Vec<String>,
     pub(super) alias: Entity<SearchInput>,
     pub(super) endpoint: Entity<SearchInput>,
     pub(super) key: Entity<SearchInput>,
@@ -36,24 +37,44 @@ pub(super) fn trusted_login(kind: &str, link: &str) -> bool {
 }
 
 impl Form {
-    pub(super) fn draft(&self, cx: &App) -> Draft {
-        let key = self.key.read(cx).text().trim();
-        Draft {
-            id: self.id.clone(),
-            alias: self.alias.read(cx).text().trim().into(),
-            kind: self.preset.kind.clone(),
-            endpoint: self.endpoint.read(cx).text().trim().into(),
-            key: (!key.is_empty()).then(|| key.to_owned()),
-            models: self
-                .models
-                .read(cx)
-                .text()
+    pub(super) fn oauth_origin(&self, cx: &App) -> String {
+        let address = self.endpoint.read(cx).text();
+        if self.preset.kind == "github-copilot" {
+            fl!("settings-models-copilot-origin", endpoint = address)
+        } else {
+            address.to_owned()
+        }
+    }
+
+    pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
+        let alias = self.alias.read(cx).text().trim();
+        let endpoint = self.endpoint.read(cx).text().trim();
+        let models = self.models.read(cx).text();
+        if ![alias, endpoint, models]
+            .into_iter()
+            .all(super::safe_identity)
+        {
+            return None;
+        }
+        let manual = if models == self.original_manual.join(", ") {
+            self.original_manual.clone()
+        } else {
+            models
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
-                .collect(),
-        }
+                .collect()
+        };
+        let key = self.key.read(cx).text().trim();
+        Some(Draft {
+            id: self.id.clone(),
+            alias: alias.into(),
+            kind: self.preset.kind.clone(),
+            endpoint: endpoint.into(),
+            key: (!key.is_empty()).then(|| key.to_owned()),
+            models: manual,
+        })
     }
 }
 
@@ -120,6 +141,7 @@ impl SettingsWindow {
             preset,
             id: provider.map(|p| p.id.clone()),
             has_key: provider.is_some_and(|p| p.has_key),
+            original_manual: provider.map(|p| p.manual.clone()).unwrap_or_default(),
             alias,
             endpoint,
             key,
@@ -134,13 +156,19 @@ impl SettingsWindow {
         let (Some(form), Some(saved)) = (&self.models.form, &self.models.saved) else {
             return;
         };
-        let revision = saved.revision;
-        let draft = form.draft(cx);
-        if draft.alias.is_empty() || draft.endpoint.is_empty() {
+        if form.alias.read(cx).text().trim().is_empty()
+            || form.endpoint.read(cx).text().trim().is_empty()
+        {
             self.models.notice = Some(fl!("settings-models-incomplete"));
             cx.notify();
             return;
         }
+        let revision = saved.revision;
+        let Some(draft) = form.draft(cx) else {
+            self.models.notice = Some(fl!("settings-models-unsafe-text"));
+            cx.notify();
+            return;
+        };
         let op = if form.preset.auth == "oauth" {
             Operation::Oauth { revision, draft }
         } else if test {
@@ -163,7 +191,7 @@ impl SettingsWindow {
         ];
         let endpoint = ui::row(theme, "models-endpoint", fl!("settings-models-endpoint"));
         if oauth {
-            rows.push(endpoint.description(form.preset.endpoint.clone()));
+            rows.push(endpoint.description(form.oauth_origin(cx)));
         } else {
             rows.push(
                 endpoint
@@ -242,10 +270,15 @@ impl SettingsWindow {
                             return;
                         }
                         form.key.update(cx, SearchInput::clear_secret);
+                        let Some(draft) = form.draft(cx) else {
+                            view.models.notice = Some(fl!("settings-models-unsafe-text"));
+                            cx.notify();
+                            return;
+                        };
                         view.run_models(
                             Operation::Oauth {
                                 revision: saved.revision,
-                                draft: form.draft(cx),
+                                draft,
                             },
                             cx,
                         );

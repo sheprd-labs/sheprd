@@ -215,7 +215,7 @@ fn check_host(cx: &mut TestAppContext, host: &Path, ssh: bool) {
         write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
     view.update(cx, |view, cx| {
-        let saved = view.models.saved.as_ref().expect("initial snapshot");
+        let saved = view.models.saved.as_ref().unwrap();
         assert!(saved.providers.is_empty());
         view.run_models(
             Operation::Save {

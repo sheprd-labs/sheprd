@@ -3,7 +3,7 @@
 use super::{Operation, Pending, SettingsWindow, Snapshot, fl, local, safe_text, ui};
 use gpui::{prelude::*, *};
 use sheprd_client::providers::{Model, Provider};
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 
 const PAGE: usize = 10;
 
@@ -160,6 +160,9 @@ impl SettingsWindow {
             );
         }
         let mut rows = vec![header];
+        if let Some(warning) = &models.warning {
+            rows.push(ui::row(theme, "models-warning", warning.clone()));
+        }
         if let Some(message) = &models.notice {
             rows.push(ui::row(theme, "models-status", message.clone()));
         }
@@ -222,7 +225,7 @@ impl SettingsWindow {
                 if !preset.endpoint.is_empty() {
                     row = row.description(preset.endpoint.clone());
                 }
-                let preset = preset.clone();
+                let revision = saved.revision;
                 catalog.push(
                     row.control(
                         ui::button(
@@ -232,7 +235,15 @@ impl SettingsWindow {
                             true,
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_model_provider(preset.clone(), None, cx)
+                            if let Some(preset) = view
+                                .models
+                                .saved
+                                .as_ref()
+                                .filter(|s| s.revision == revision)
+                                .and_then(|s| s.catalog.get(index))
+                            {
+                                view.edit_model_provider(preset.clone(), None, cx);
+                            }
                         })),
                     ),
                 );
@@ -260,11 +271,53 @@ impl SettingsWindow {
                 }),
             ),
         ));
-        for (index, provider) in saved.providers.iter().enumerate() {
-            if provider.kind == local::KIND {
-                continue;
+        let mut presets = HashMap::new();
+        for (index, preset) in saved
+            .catalog
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.available)
+        {
+            presets.entry(preset.kind.as_str()).or_insert(index);
+        }
+        let accounts = saved
+            .providers
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.kind != local::KIND);
+        let count = accounts.clone().count();
+        let start = models
+            .provider_offset
+            .min(count.saturating_sub(1) / PAGE * PAGE);
+        for (index, provider) in accounts.skip(start).take(PAGE) {
+            let preset = presets.get(provider.kind.as_str()).copied();
+            page = page.child(self.provider_card(index, provider, preset, saved, cx));
+        }
+        if count > PAGE {
+            let mut controls = buttons();
+            for (id, label, next) in [
+                (
+                    "models-accounts-prev",
+                    fl!("settings-models-prev"),
+                    start.checked_sub(PAGE),
+                ),
+                (
+                    "models-accounts-next",
+                    fl!("settings-models-next"),
+                    (start + PAGE < count).then_some(start + PAGE),
+                ),
+            ] {
+                if let Some(offset) = next {
+                    controls = controls.child(ui::button(theme, id, label, true).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.models.provider_offset = offset;
+                            view.body_scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }),
+                    ));
+                }
             }
-            page = page.child(self.provider_card(index, provider, saved, cx));
+            page = page.child(controls);
         }
         page
     }
@@ -303,11 +356,32 @@ impl SettingsWindow {
         &self,
         index: usize,
         p: &Provider,
+        preset: Option<usize>,
         saved: &Snapshot,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = &self.theme;
         let revision = saved.revision;
+        let remove = self.model_action(
+            format!("models-remove-{index}"),
+            fl!("settings-models-remove"),
+            Operation::Remove {
+                revision,
+                id: p.id.clone(),
+            },
+            cx,
+        );
+        if self.models.blocked.contains(&p.id) {
+            let row = ui::row(
+                theme,
+                format!("models-account-{index}"),
+                format!("{} · {}", p.alias, p.endpoint),
+            )
+            .description(fl!("settings-models-unsafe-account"))
+            .stacked()
+            .control(remove);
+            return ui::rows_card(theme, vec![row]);
+        }
         let expanded = self.models.expanded.as_ref() == Some(&p.id);
         let status = if !p.enabled {
             fl!("settings-models-disabled")
@@ -329,13 +403,7 @@ impl SettingsWindow {
             cx.notify();
         }));
         let mut actions = buttons().child(expand);
-        if let Some(preset) = saved
-            .catalog
-            .iter()
-            .find(|it| it.kind == p.kind && it.available)
-        {
-            let preset = preset.clone();
-            let id = p.id.clone();
+        if let Some(preset) = preset {
             actions = actions.child(
                 ui::button(
                     theme,
@@ -344,15 +412,24 @@ impl SettingsWindow {
                     true,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    let provider = view
+                    let Some(saved) = view
                         .models
                         .saved
                         .as_ref()
-                        .and_then(|saved| saved.providers.iter().find(|p| p.id == id))
-                        .cloned();
-                    if let Some(provider) = provider {
-                        view.edit_model_provider(preset.clone(), Some(&provider), cx);
+                        .filter(|s| s.revision == revision)
+                    else {
+                        return;
+                    };
+                    let (Some(provider), Some(preset)) =
+                        (saved.providers.get(index), saved.catalog.get(preset))
+                    else {
+                        return;
+                    };
+                    if provider.kind != preset.kind || view.models.blocked.contains(&provider.id) {
+                        return;
                     }
+                    let provider = provider.clone();
+                    view.edit_model_provider(preset.clone(), Some(&provider), cx);
                 })),
             );
         }
@@ -403,15 +480,7 @@ impl SettingsWindow {
                 cx,
             ));
         }
-        actions = actions.child(action(
-            "remove",
-            fl!("settings-models-remove"),
-            Operation::Remove {
-                revision,
-                id: p.id.clone(),
-            },
-            cx,
-        ));
+        actions = actions.child(remove);
         let row = ui::row(theme, format!("models-account-{index}"), p.alias.clone())
             .description(format!("{status} · {}", p.endpoint))
             .stacked()

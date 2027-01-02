@@ -4,6 +4,7 @@ use super::{Operation, Pending, SettingsWindow, Snapshot, fl, ui};
 use crate::search_input::SearchInput;
 use gpui::{prelude::*, *};
 use sheprd_client::providers::{LocalAction, LocalModel, LocalState};
+use std::collections::HashMap;
 
 // keep-sorted start
 mod library;
@@ -17,6 +18,7 @@ pub(super) struct Panel {
     backend: String,
     query: Entity<SearchInput>,
     editing: Option<Edit>,
+    choices: HashMap<String, String>,
 }
 
 enum Edit {
@@ -66,16 +68,30 @@ impl SettingsWindow {
             self.models.local = None;
             return;
         };
+        let mut choices = HashMap::new();
+        for model in snapshot
+            .providers
+            .iter()
+            .filter(|p| p.kind == KIND && p.enabled && p.ready)
+            .flat_map(|p| &p.models)
+            .filter(|m| m.enabled)
+        {
+            choices
+                .entry(model.id.clone())
+                .or_insert_with(|| model.choice.clone());
+        }
         if let Some(panel) = &mut self.models.local
             && state.backends.contains(&panel.backend)
         {
             panel.editing = None;
+            panel.choices = choices;
             return;
         }
         self.models.local = Some(Panel {
             backend: state.backends.first().cloned().unwrap_or_default(),
             query: self.local_field(fl!("settings-models-local-query"), "", cx),
             editing: None,
+            choices,
         });
     }
 
@@ -189,7 +205,15 @@ impl SettingsWindow {
                 .models
                 .iter()
                 .enumerate()
-                .map(|(i, m)| self.local_model(i, m, saved, cx))
+                .map(|(i, m)| {
+                    self.local_model(
+                        i,
+                        m,
+                        panel.choices.get(&m.id).map(String::as_str),
+                        saved,
+                        cx,
+                    )
+                })
                 .collect();
             body = body.child(ui::rows_card(theme, installed));
         }
@@ -203,6 +227,7 @@ impl SettingsWindow {
         &self,
         index: usize,
         model: &LocalModel,
+        choice: Option<&str>,
         saved: &Snapshot,
         cx: &mut Context<Self>,
     ) -> ui::Row {
@@ -229,17 +254,12 @@ impl SettingsWindow {
             .description(format!("{} · {} · {state} {size}", model.backend, model.id))
             .stacked();
         if model.state != "missing"
-            && let Some(m) = saved
-                .providers
-                .iter()
-                .filter(|p| p.kind == KIND && p.enabled && p.ready)
-                .flat_map(|p| &p.models)
-                .find(|m| m.id == model.id && m.enabled)
+            && let Some(choice) = choice
         {
-            if saved.default_choice.as_ref() == Some(&m.choice) {
+            if saved.default_choice.as_deref() == Some(choice) {
                 row = row.control(self.control_note(fl!("settings-models-default")));
             } else {
-                let choice = m.choice.clone();
+                let choice = choice.to_owned();
                 let revision = saved.revision;
                 row = row.control(button("select", fl!("settings-models-select")).on_click(
                     cx.listener(move |view, _, _, cx| {
@@ -378,7 +398,11 @@ impl SettingsWindow {
         let action = match &panel.editing {
             Some(Edit::File { repo, filename }) => {
                 let name = filename.read(cx).text().trim();
-                if !name.ends_with(".gguf") || name.contains(['/', '\\']) || name.len() > 512 {
+                if !name.ends_with(".gguf")
+                    || name.contains(['/', '\\'])
+                    || name.len() > 512
+                    || !super::safe_identity(name)
+                {
                     self.models.notice = Some(fl!("settings-models-local-file"));
                     cx.notify();
                     return;

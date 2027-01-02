@@ -64,7 +64,7 @@ impl SettingsWindow {
                         return;
                     };
                     let query = panel.query.read(cx).text().trim();
-                    if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control)
+                    if query.is_empty() || query.len() > 256 || !super::super::safe_identity(query)
                     {
                         view.models.notice = Some(fl!("settings-models-local-query"));
                         cx.notify();

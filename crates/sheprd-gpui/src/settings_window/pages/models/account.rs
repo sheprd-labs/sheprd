@@ -19,6 +19,7 @@ fn import_alias(form: &Form, source: &ImportSource, cx: &App) -> Option<String> 
     (matches_source(form, source)
         && form.endpoint.read(cx).text().trim() == source.audience
         && !alias.is_empty()
+        && super::safe_identity(alias)
         && form.key.read(cx).text().is_empty()
         && form.models.read(cx).text().trim().is_empty())
     .then(|| alias.to_owned())

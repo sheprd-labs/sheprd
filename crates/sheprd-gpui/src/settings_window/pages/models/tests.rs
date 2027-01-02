@@ -5,6 +5,7 @@ pub(super) mod remote;
 #[cfg(unix)]
 mod rollback;
 mod routing;
+mod safety;
 // keep-sorted end
 use super::{
     Event, Page, Running, Section, Snapshot, connect::trusted_login, render::default_model,
@@ -95,6 +96,27 @@ fn redirects_and_cross_provider_login_links_are_rejected() {
 }
 
 #[gpui::test]
+fn history_skips_disabled_models_in_both_directions(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.config.features.lumen = false;
+            view.section = Section::General;
+            view.nav_back = vec![Section::Tabs, Section::Models];
+            view.nav_forward = vec![Section::Models];
+            view.go_forward(window, cx);
+            assert_eq!(view.section, Section::General);
+            view.go_back(window, cx);
+            assert_eq!(view.section, Section::Tabs);
+            view.nav_forward.push(Section::Models);
+            view.go_forward(window, cx);
+            assert_eq!(view.section, Section::General);
+            assert!(view.models.running.is_none());
+        });
+    });
+}
+
+#[gpui::test]
 fn cancellation_invalidates_queued_progress_and_late_results(cx: &mut TestAppContext) {
     let mut page = Page::default();
     let token = Arc::new(AtomicBool::new(false));
@@ -102,9 +124,9 @@ fn cancellation_invalidates_queued_progress_and_late_results(cx: &mut TestAppCon
     assert!(page.current(&token));
     cx.update(|cx| {
         page.progress(
-            Event::Progress {
+            super::PrivateEvent(Event::Progress {
                 message: "Checked 2 of 4 models".into(),
-            },
+            }),
             cx,
         )
     });
@@ -120,9 +142,9 @@ fn cancellation_invalidates_queued_progress_and_late_results(cx: &mut TestAppCon
 // GPUI's deterministic test scheduler rejects a wake from an OS thread.
 // Only tests advance a virtual clock to drain the real helper's events.
 pub(super) async fn next_event(
-    incoming: &async_channel::Receiver<Event>,
+    incoming: &async_channel::Receiver<super::PrivateEvent>,
     cx: &gpui::AsyncApp,
-) -> Option<Event> {
+) -> Option<super::PrivateEvent> {
     loop {
         match incoming.try_recv() {
             Ok(event) => return Some(event),
@@ -313,11 +335,11 @@ fn login_waits_for_an_explicit_click_and_cancel_discards_the_challenge(cx: &mut 
         view.edit_model_provider(preset, None, cx);
         view.models.running = Some(job(&token));
         view.models.progress(
-            Event::Login {
+            super::PrivateEvent(Event::Login {
                 url: "https://github.com/login/device".into(),
                 code: "DEMO-ONLY".into(),
                 expires_in: 60,
-            },
+            }),
             cx,
         );
         cx.notify();
@@ -586,11 +608,11 @@ fn stale_or_expired_callbacks_are_cleared_and_never_delivered(cx: &mut TestAppCo
             running.callback = Some(callback);
             view.models.running = Some(running);
             view.models.progress(
-                Event::Login {
+                super::PrivateEvent(Event::Login {
                     url: "https://auth.openai.com/oauth/authorize?state=fixture".into(),
                     code: String::new(),
                     expires_in: 60,
-                },
+                }),
                 cx,
             );
             if expired {

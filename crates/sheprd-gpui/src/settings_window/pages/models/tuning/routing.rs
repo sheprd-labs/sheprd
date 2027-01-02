@@ -1,5 +1,6 @@
 //! Routes refer only to the host's opaque, account-bound choices. The list
 //! and confirmation belong to one snapshot revision, never to a running chat.
+use super::super::catalog::destination;
 use super::{Editor, Operation, SettingsWindow, fl, ui};
 use crate::settings_window::pages::models::{Pending, Snapshot, local};
 use gpui::{prelude::*, *};
@@ -8,16 +9,6 @@ use sheprd_client::providers::{MAX_FALLBACKS, Model, Provider, Tuning};
 const PAGE: usize = 6;
 
 type Destination<'a> = (&'a Provider, &'a Model);
-
-fn destination<'a>(saved: &'a Snapshot, choice: &str) -> Option<Destination<'a>> {
-    saved.providers.iter().find_map(|provider| {
-        let model = provider
-            .models
-            .iter()
-            .find(|model| model.choice == choice)?;
-        Some((provider, model))
-    })
-}
 
 fn eligible(provider: &Provider, model: &Model) -> bool {
     provider.kind != local::KIND

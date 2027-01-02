@@ -104,7 +104,15 @@ impl SheprdWindow {
         }
     }
 
-    pub(crate) fn models_changed(
+    pub(crate) fn publish_model_choices(ssh: Option<&str>, saved: &Snapshot, cx: &mut gpui::App) {
+        for handle in crate::window::main_window::MainWindow::all(cx) {
+            if let Ok(view) = handle.entity(cx) {
+                view.update(cx, |window, cx| window.models_changed(ssh, saved, cx));
+            }
+        }
+    }
+
+    pub(in crate::chat) fn models_changed(
         &mut self,
         ssh: Option<&str>,
         saved: &Snapshot,

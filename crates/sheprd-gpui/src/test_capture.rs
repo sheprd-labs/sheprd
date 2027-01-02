@@ -2,6 +2,7 @@
 
 // Linux's X11 backend has no render_to_image implementation. Read only
 // our own window on the explicitly supplied throwaway display.
+#[allow(clippy::unwrap_used)]
 pub(crate) fn capture(title: &str, target: std::path::PathBuf) {
     let info = sheprd_client::new_command("xwininfo")
         .args(["-name", title])
