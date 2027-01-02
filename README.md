@@ -99,7 +99,7 @@ Some features require recent builds. See [platform support](website/docs/platfor
 | Point out a UI bug | [Annotate a browser tab](website/docs/browser.md#annotating-a-page) and send the selected elements and notes to the agent. |
 | Give an agent a separate Mac | Run commands, capture screenshots and interact with a [virtual Mac](docs/cli.md#working-inside-a-virtual-mac) on a supported Mac host. |
 | Keep a build in sight | Run `sheprd chat rail run --name Tests -- cargo test` inside a chat to show [live results beside the conversation](docs/cli.md#panels-in-a-chats-right-sidebar). |
-| Extend Sheprd | Schedule [automations](docs/automations.md), add UI with [Luau mods](docs/mods.md), or enable [MCP](docs/cli.md#mcp) for external clients. |
+| Extend Sheprd | Schedule [automations](docs/automations.md), add UI with [plugins](docs/plugins.md) or [Luau mods](docs/mods.md), or enable [MCP](docs/cli.md#mcp) for external clients. |
 
 </details>
 

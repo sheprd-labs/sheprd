@@ -154,6 +154,22 @@ fn switches_edit_shared_rows_only_when_ready(cx: &mut TestAppContext) {
     assert_eq!(recorded(&view, cx), expected);
 }
 
+/// Only the Moonframe window loads plugins, so the classic one says so and
+/// offers no list that would change nothing.
+#[gpui::test]
+fn only_a_window_that_loads_plugins_offers_their_list(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("plugins-manage").is_none());
+    view.update(cx, |view, cx| {
+        let source = view.source.upgrade().unwrap();
+        source.update(cx, |source, _| source.hosted = true);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("plugins-manage").is_some());
+}
+
 #[gpui::test]
 fn search_filters_values_and_the_preview_stays(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);

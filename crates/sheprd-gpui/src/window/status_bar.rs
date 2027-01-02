@@ -92,8 +92,24 @@ impl SheprdWindow {
                 trail.push((Slot::Item(item), element));
             }
         }
-        let usage = self.render_usage(cx).map(IntoElement::into_any_element);
-        let has_usage = usage.is_some();
+        let bar = self
+            .status_overflow
+            .bar_width()
+            .unwrap_or(window.viewport_size().width);
+        // A host's layout has a plugin draw these beside the bar.
+        let (squares, line) = if self.hosted {
+            (None, None)
+        } else {
+            (
+                self.render_squares(bar, window.viewport_size(), cx),
+                self.render_squares_line(cx),
+            )
+        };
+        // The line takes the room usage would otherwise fill.
+        let usage = self
+            .render_usage(line.is_none(), cx)
+            .map(IntoElement::into_any_element);
+        let filled = usage.is_some() || line.is_some();
 
         let mut children: Vec<(Slot, AnyElement)> = Vec::new();
         let mut push = |slot: Slot, element: Option<AnyElement>| {
@@ -113,6 +129,8 @@ impl SheprdWindow {
                 .map(IntoElement::into_any_element),
         );
         push(Slot::Elastic(self.usage_room()), usage);
+        push(Slot::Fixed, squares);
+        push(Slot::Elastic(self.squares_line_room(bar)), line);
         for (slot, element) in lead {
             push(slot, Some(element));
         }
@@ -168,7 +186,7 @@ impl SheprdWindow {
         push(
             Slot::Elastic(px(if has_message { MESSAGE_ROOM } else { 0. })),
             Some(
-                self.render_connection_message(status, operation, !has_usage || has_message)
+                self.render_connection_message(status, operation, !filled || has_message)
                     .into_any_element(),
             ),
         );

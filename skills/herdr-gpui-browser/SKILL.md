@@ -713,6 +713,7 @@ what Sheprd shows or keeps.
 | Start a chat as the only tab of a new background space | `sheprd chat new [AGENT] --new-space NAME --json` |
 | Start another agent like yourself, in a chat (see [Starting another agent](#starting-another-agent)) | `sheprd chat new --pane ID` from a chat, then `sheprd chat` for its status |
 | See the roles an agent can act in, such as reviewer or security auditor, or switch a chat to one | `sheprd chat role`; `sheprd chat role reviewer --pane ID`; `sheprd chat role none` |
+| Leave the user an alert that stays until they open or dismiss it, once an agent finishes; only when they ask for one | `sheprd chat alert [on\|off] --pane ID` |
 | Inspect or change a worker’s push notifications | `sheprd chat push [on\|off] --pane ID` |
 | Start a chat on a given model without changing the person's usual one | `sheprd chat new [AGENT] --model MODEL --pane ID` |
 | Have a faster or cheaper model answer one prompt in your own chat, then get the chat back | `sheprd chat once [AGENT] --model sonnet --prompt TEXT`, then end your turn; `--context prompt` gives it no conversation |
@@ -728,6 +729,7 @@ what Sheprd shows or keeps.
 | See when Sheprd stops this chat, or have it stopped sooner (never later) | `sheprd chat timer [45m\|1h] [--pane ID]` |
 | Hold a heavy build or test run until this computer is less busy, without polling | `sheprd chat watch cpu --below 40 [--for 30s]` returns at once: end your turn, never sleep or poll. Sheprd messages you `CPU load is now N%` when it averages below that, or after a day if it never does; check the load again before starting, as other agents may have been woken too. `sheprd chat watch stop cpu` stops. `sheprd chat watch memory --below 60` does the same for memory use, and `sheprd chat watch disk --free 50GB` for free disk space where the chat works |
 | Put a panel with progress, findings, or buttons in a chat's context pane (right sidebar), and update or remove it (see [Adding a panel to the context pane](#adding-a-panel-to-the-context-pane)) | `sheprd chat rail add ID --title TEXT --progress 3/5 --button "LABEL=send:PROMPT"`, `sheprd chat rail list`, `sheprd chat rail remove ID` |
+| Publish code or security review findings to **Review issues** in every chat of a worktree, mark one fixed, or clear a stale report. In a chat with the `sheprd-rail` tools, use `review_publish`, `review_resolve`, and `review_clear` | `sheprd chat review publish @report.json [--cwd PATH]`, `sheprd chat review list --json`, `sheprd chat review resolve FINDING_ID`, `sheprd chat review clear` |
 | Show that you keep pull requests going until they are ready, in a panel that follows their CI, review, and conflicts by itself. Never build this panel by hand | `sheprd chat rail prs-ready [URL...]`, then `sheprd chat rail prs-ready done` or `stop` |
 | Run tests or other checks so the user sees them live in the right sidebar, green or red, with the tests that failed (output and exit status pass through) | `sheprd chat rail run --name "client tests" -- cargo test -p client`; one `run` per check, all in the same panel |
 | Move a terminal agent into a native chat, keeping its conversation (an agent that is idle, in another pane) | `sheprd chat convert --pane ID`, then `sheprd chat` for its status |
@@ -765,6 +767,7 @@ what Sheprd shows or keeps.
 | Keep this computer's listen token for a private relay (piped on stdin, never an argument), or forget it | `sheprd remote relays token ENDPOINT < FILE`, `sheprd remote relays token ENDPOINT --clear` |
 | List active read-only shared sessions, or open the Share this session dialog for the user to preview and confirm | `sheprd remote shares --json`, `sheprd remote share [--pane ID]` |
 | Open speaking voice settings to connect or preview a provider | `sheprd ui settings voice`, `sheprd phone open settings voice --device ID` |
+| Compare Codex skills across computers or review a copy to SSH hosts | `sheprd ui settings skills` (the person reviews and applies changes in Settings) |
 | Show the person around the app, or one part of it, such as chats or pull requests | `sheprd ui tour`, `sheprd ui tour chats` |
 | Point out a Settings control with a persistent explanation on desktop or phone | `sheprd ui settings --json`, `sheprd ui guide TEXT --highlight ROW_ID`, `sheprd phone targets --json`, `sheprd phone guide TEXT --highlight TARGET --device ID` |
 | Trigger a persistent window modal, global always-on-top YubiKey/urgent HUD, secret-safe vault prompt, floating progress pill, runbook, drop-zone, mini-diff, spotlight, or semantic cue | `sheprd modal show\|urgent --title "..."`, `sheprd modal secret --key K --dest env-file:.env.local`, `sheprd modal progress --title "..." --percent 68`, `sheprd modal clear` |

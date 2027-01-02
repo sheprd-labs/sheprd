@@ -310,6 +310,12 @@ pub(super) const CORE: &[Entry] = &[
     ),
     entry(
         Section::StatusBar,
+        "status-agents",
+        "settings-status-agents",
+        "settings-status-agents-description",
+    ),
+    entry(
+        Section::StatusBar,
         "status-hosts",
         "settings-status-hosts",
         "settings-status-hosts-description",
@@ -426,6 +432,7 @@ pub(super) const CORE: &[Entry] = &[
     feature(Feature::CloudRailway),
     #[cfg(feature = "sprites")]
     feature(Feature::CloudSprites),
+    feature(Feature::Lumen),
     #[cfg(feature = "mcp")]
     feature(Feature::Mcp),
     #[cfg(feature = "mcp")]

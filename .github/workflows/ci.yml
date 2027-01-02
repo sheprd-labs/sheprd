@@ -306,6 +306,11 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 scripts/tests/test_remote_work.py
+      # Settings > Skills runs this worker locally and over SSH.
+      - name: Test skill copy worker
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/tests/test_skills.py
       - name: Test share viewer Markdown and Luau runtime
         run: node --test scripts/test-share-viewer-markdown.mjs scripts/test-share-viewer-luau.mjs scripts/test-share-viewer-tools.mjs
 
@@ -376,6 +381,20 @@ jobs:
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: bash scripts/install-linux-deps.sh
+      # llama-cpp-sys builds a bundled cpp-httplib that expects the OpenSSL 3
+      # X509 API. Homebrew's unversioned openssl can point to OpenSSL 4.
+      - name: Prepare the local Lumen backend on macOS
+        if: runner.os == 'macOS' && matrix.features == 'all' && env.SCOPE != ''
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          command -v cmake >/dev/null || brew install --quiet cmake
+          root="$(brew --prefix openssl@3)"
+          if [[ ! -f "$root/include/openssl/x509.h" ]]; then
+            brew install --quiet openssl@3
+          fi
+          echo "OPENSSL_ROOT_DIR=$root" >> "$GITHUB_ENV"
       - name: Test release scripts and security contracts without credentials
         if: github.event_name != 'pull_request' && matrix.runner == 'macos-15' && matrix.features == 'default'
         env:

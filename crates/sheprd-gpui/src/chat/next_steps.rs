@@ -19,6 +19,7 @@ use sheprd_remote_control::control::shortcuts::{TextShortcut, TextShortcuts};
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(super) agreement: Option<EntryId>,
     pub(crate) dismissed: Option<EntryId>,
     pub(crate) hidden_hints: Vec<String>,
     pub(super) draft: Option<Draft>,
@@ -256,7 +257,8 @@ fn eligible(transcript: &Transcript, dismissed: Option<EntryId>, live: bool) -> 
             EntryKind::Handoff(handoff) if matches!(handoff.once, Some(OnceMark::Ended { .. })) => {
             }
             EntryKind::Handoff(handoff)
-                if handoff.kept > 0 && handoff.to.display_name() == transcript.agent =>
+                if handoff.kept > 0
+                    && crate::SheprdWindow::home_agent(transcript) == Some(handoff.to) =>
             {
                 return continuing(entry.id, dismissed);
             }

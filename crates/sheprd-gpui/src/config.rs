@@ -127,8 +127,8 @@ pub use locks::LocksConfig;
 pub use machine::MachineConfig;
 pub(crate) use notifications::NotificationDelivery;
 pub use notifications::{
-    BellConfig, ClipboardToast, ClipboardToastPosition, NotificationConfig, QuietHours,
-    SoundConfig, SoundTheme,
+    BellConfig, ClipboardToast, ClipboardToastPosition, FinishedSound, NotificationConfig,
+    QuietHours, SoundConfig, SoundTheme,
 };
 use notifications::{ClipboardToastSettings, NotificationSettings};
 pub use option_as_alt::{OptionAsAlt, OptionKeys};
@@ -245,6 +245,7 @@ pub struct Config {
     pub container: ContainerConfig,
     /// How far the app's own marks and labels stand off its chrome.
     pub contrast: Contrast,
+    pub day_journal: sheprd_traces::day::Settings,
     pub daytona: DaytonaConfig,
     /// Per saved device, by catalog profile ID.
     pub(crate) devices: BTreeMap<String, DeviceSettings>,
@@ -488,6 +489,7 @@ impl Default for Config {
             confirm_close_workspace: true,
             container: ContainerConfig::default(),
             contrast: Contrast::default(),
+            day_journal: sheprd_traces::day::Settings::default(),
             daytona: DaytonaConfig::default(),
             devices: BTreeMap::new(),
             edge_light: EdgeLight::default(),
@@ -957,6 +959,7 @@ impl Config {
         config.agents_placement = settings.agents_placement;
         config.agent_skill = settings.agent_skill;
         config.traces = settings.traces;
+        config.day_journal = settings.day_journal;
         config.usage = settings.usage;
         config.use_xwayland = settings.use_xwayland;
         config.option_as_alt = settings.option_as_alt;

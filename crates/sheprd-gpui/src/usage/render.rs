@@ -31,7 +31,11 @@ impl SheprdWindow {
     /// As many providers as fit: the one chosen in the panel first, then
     /// those closest to a limit; nothing when usage is hidden or no provider
     /// on the host has numbers yet.
-    pub(crate) fn render_usage(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn render_usage(
+        &self,
+        grow: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let entry = self.usage.current();
         let shown = entry
             .map(|entry| entry.headline(self.usage.chosen()))
@@ -52,7 +56,13 @@ impl SheprdWindow {
             .id("usage")
             .debug_selector(|| "usage".into())
             .flex()
-            .flex_1()
+            .map(|row| {
+                if grow {
+                    row.flex_1()
+                } else {
+                    row.flex_initial()
+                }
+            })
             .min_w_0()
             .h_full()
             .overflow_hidden()
@@ -94,7 +104,13 @@ impl SheprdWindow {
         Some(
             div()
                 .flex()
-                .flex_1()
+                .map(|usage| {
+                    if grow {
+                        usage.flex_1()
+                    } else {
+                        usage.flex_initial()
+                    }
+                })
                 .min_w_0()
                 .h_full()
                 .items_center()
